@@ -123,9 +123,11 @@ void WmInit(int screenW, int screenH)
     WmCreate(WM_FILES, "文件资源管理器", (g_screenW - fw) / 2,
              (g_screenH - barH - fh) / 2, fw, fh);
     // Only the terminal starts visible; the other views open from the bar.
-    for (int k = 1; k < 5; ++k)
+    for (int k = 1; k < WM_KIND_COUNT; ++k) {
+        if (k == WM_APP) continue;
         g_windows[WmIndexByKind(k)].minimized = true;
-    WmFocus(WmIndexByKind(WM_FILES));
+    }
+    WmFocus(WmIndexByKind(WM_TERMINAL));
 }
 
 int WmCreate(int kind, const char* title, int x, int y, int w, int h)

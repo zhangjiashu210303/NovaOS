@@ -108,3 +108,45 @@ bool PagingMapIdentity(u64 phys, u64 size)
         write_cr3(read_cr3());          // flush TLB
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// Higher-half MMIO window.  64-bit PCI BARs can be placed above 0x8000_0000_0000
+// which is a non-canonical virtual address, so identity mapping them faults.
+// We map them into the negative-half region (pml4[511]) where every address is
+// canonical.  Each call claims one 2 MiB slot from a bump cursor.
+// ---------------------------------------------------------------------------
+static const u64 MMIO_VBASE = 0xFFFF800000000000ull;
+static u64 g_mmioCursor = MMIO_VBASE + (64ULL << 30);
+
+u64 PagingMapMmio(u64 phys, u64 size)
+{
+    if (!size) return 0;
+    u64 pstart = phys & ~((1ULL << 21) - 1);
+    u64 pend = (phys + size + ((1ULL << 21) - 1)) & ~((1ULL << 21) - 1);
+    u64 vstart = g_mmioCursor & ~((1ULL << 21) - 1);
+    g_mmioCursor = vstart + (pend - pstart) + (1ULL << 21);
+
+    const int pml4i = (int)((vstart >> 39) & 0x1FF);
+    if (!(g_pml4[pml4i] & PAGE_PRESENT)) {
+        u64* npdpt = (u64*)kmalloc_aligned(4096, 4096);
+        if (!npdpt) return 0;
+        memset(npdpt, 0, 4096);
+        g_pml4[pml4i] = (u64)(usize)npdpt | PAGE_PRESENT | PAGE_WRITE;
+    }
+    u64* pdpt = (u64*)(usize)(g_pml4[pml4i] & ~0xFFFULL);
+
+    for (u64 p = pstart, v = vstart; p < pend; p += (1ULL << 21), v += (1ULL << 21)) {
+        u32 pdpti = (u32)((v >> 30) & 0x1FF);
+        u32 pdi   = (u32)((v >> 21) & 0x1FF);
+        if (!(pdpt[pdpti] & PAGE_PRESENT)) {
+            u64* npd = (u64*)kmalloc_aligned(4096, 4096);
+            if (!npd) return 0;
+            memset(npd, 0, 4096);
+            pdpt[pdpti] = (u64)(usize)npd | PAGE_PRESENT | PAGE_WRITE;
+        }
+        u64* pd = (u64*)(usize)(pdpt[pdpti] & ~0xFFFULL);
+        pd[pdi] = p | PAGE_PRESENT | PAGE_WRITE | PAGE_LARGE;
+    }
+    write_cr3(read_cr3());
+    return vstart + (phys - pstart);
+}

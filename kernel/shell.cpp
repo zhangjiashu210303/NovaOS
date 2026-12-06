@@ -22,6 +22,9 @@
 #include "icons.h"
 #include "drv.h"
 #include "d2d1.h"
+#include "html.h"
+#include "browser_page.h"
+#include "net.h"
 
 static const int MAX_LINES = 64;
 static const int LINE_CHARS = 128;
@@ -32,6 +35,8 @@ static int g_inputLen = 0;
 static u64 g_lastDraw = 0;
 static u64 g_commandCount = 0;
 static int g_browserScroll = 0;
+static HtmlBlock g_htmlBlocks[64];
+static int g_htmlCount = 0;
 static void wifi_content_click(int kind, int mx, int my);
 static u8 g_prevButtons = 0;
 static int g_mx = 960, g_my = 540;
@@ -115,6 +120,9 @@ static void cmd_help()
          "  ntfsinfo      file system information\n"
          "  sysinfo       CPU / memory / GPU / audio\n"
          "  drivers       PCI devices and registered drivers\n"
+         "  net           network interface status\n"
+         "  net arp <ip>  send an ARP request\n"
+         "  net udp <ip> <port> <text>  send a UDP datagram\n"
          "  gpu           GPU driver and mode details\n"
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
@@ -208,6 +216,43 @@ static void run_command(const char* line)
         char buf[2048];
         DrvInfo(buf, sizeof(buf));
         emit(buf);
+    }
+    else if (strcmp(cmd, "net") == 0) {
+        if (strcmp(arg, "arp") == 0 || strcmp(arg, "udp") == 0) {
+            char target[32] = { 0 };
+            usize ti = 0;
+            const char* q = arg;
+            while (*q && *q != ' ') ++q;
+            while (*q == ' ') ++q;
+            while (*q && *q != ' ' && ti + 1 < sizeof(target)) target[ti++] = *q++;
+            u8 ip[4] = { 10, 0, 2, 2 };
+            int parts = 0;
+            const char* p = target;
+            u32 val = 0;
+            while (*p && parts < 4) {
+                if (*p >= '0' && *p <= '9') val = val * 10 + (u32)(*p++ - '0');
+                else { ip[parts++] = (u8)val; val = 0; ++p; }
+            }
+            if (parts < 4) ip[parts] = (u8)val;
+            while (*q == ' ') ++q;
+            if (strcmp(arg, "arp") == 0) {
+                ShellPrint("ARP request to %u.%u.%u.%u: %s\n", ip[0], ip[1], ip[2], ip[3],
+                           NetArpRequest(ip) ? "sent" : "failed");
+            } else {
+                u32 port = 0;
+                while (*q >= '0' && *q <= '9') port = port * 10 + (u32)(*q++ - '0');
+                while (*q == ' ') ++q;
+                usize n = strlen(q);
+                if (n > 1000) n = 1000;
+                ShellPrint("UDP to %u.%u.%u.%u:%u: %s\n", ip[0], ip[1], ip[2], ip[3],
+                           (unsigned)port,
+                           NetUdpSend(ip, 40000, (u16)port, (const u8*)q, n) ? "sent" : "failed");
+            }
+        } else {
+            char buf[1024];
+            NetStatus(buf, sizeof(buf));
+            emit(buf);
+        }
     }
     else if (strcmp(cmd, "gpu") == 0)
         cmd_gpu();
@@ -604,7 +649,9 @@ void ShellInit()
     WmInit((int)GpuWidth(), (int)GpuHeight());
     WifiInit();
     DrvInitAll();
+    NetInit();
     FilesInit();
+    g_htmlCount = HtmlParse(kBrowserHtml, g_htmlBlocks, 64);
     WmSetContentClick(wifi_content_click);
     emit("NovaOS 64  --  NASM + MSVC + QEMU\n");
     emit("GUI desktop online. Click the taskbar icons or type 'help'.\n");
@@ -719,40 +766,6 @@ static void draw_system_panel(int x, int y, int w, int h)
     GpuResetClip();
 }
 
-static const char* const g_browserPage[] = {
-    "NOVAOS WEB  --  local home",
-    "",
-    "[1] Welcome",
-    "NovaOS is a 64-bit UEFI hobby OS written in C++ and NASM.",
-    "It boots from firmware, then sets its own native GPU mode.",
-    "",
-    "[2] System",
-    "  Kernel : ring0, own GDT/IDT/paging, 64 MiB heap",
-    "  UI     : window manager, rounded corners, taskbar",
-    "  Files  : NTFS read-only + boot ESP preload",
-    "  Apps   : PE32+ loader, Win32 shim, no_std Rust",
-    "",
-    "[3] Rust",
-    "  RUSTWEI.EXE is a real Rust program on the nova_* ABI.",
-    "  Run it from the terminal:  run RUSTWEI.EXE",
-    "",
-    "[4] Browser engine (roadmap)",
-    "  This page is drawn by the built-in engine skeleton.",
-    "  Next: HTML/CSS subset, then an e1000/RTL8139 net stack.",
-    "  Press  u / d  to scroll this page.",
-    "",
-    "[5] Memory",
-    "  The status bar shows total physical RAM from the UEFI",
-    "  memory map, separate from the fixed kernel heap.",
-    "",
-    "[6] Power",
-    "  poweroff performs the ACPI S5 transition via the FADT.",
-    "",
-    "--- end of page ---",
-};
-static const int g_browserPageLines =
-    (int)(sizeof(g_browserPage) / sizeof(g_browserPage[0]));
-
 static void draw_browser(int x, int y, int w, int h)
 {
     int barH = g_fontH + (g_compact ? 10 : 14);
@@ -761,26 +774,20 @@ static void draw_browser(int x, int y, int w, int h)
                      g_compact ? 5 : 8, GpuColor(8, 30, 46));
     GpuDrawText("nova://home", x + g_pad + (g_compact ? 8 : 12),
                 y + g_pad + (barH - g_fontH) / 2, GpuColor(120, 235, 210));
-    int tagW = GpuTextWidth("LOCAL PAGE");
-    GpuDrawText("LOCAL PAGE", x + w - g_pad - tagW - (g_compact ? 8 : 12),
+    int tagW = GpuTextWidth("HTML/CSS");
+    GpuDrawText("HTML/CSS", x + w - g_pad - tagW - (g_compact ? 8 : 12),
                 y + g_pad + (barH - g_fontH) / 2, GpuColor(150, 180, 205));
     y += g_pad + barH + 6;
     h -= g_pad * 2 + barH + 6;
+    int totalLines = HtmlLineCount(g_htmlBlocks, g_htmlCount, w - 2 * g_pad);
     int visible = h / g_lineH;
     if (visible < 1) visible = 1;
-    int maxScroll = g_browserPageLines - visible;
+    int maxScroll = totalLines - visible;
     if (maxScroll < 0) maxScroll = 0;
     if (g_browserScroll > maxScroll) g_browserScroll = maxScroll;
     if (g_browserScroll < 0) g_browserScroll = 0;
-    for (int i = 0; i < visible; ++i) {
-        int idx = g_browserScroll + i;
-        if (idx >= g_browserPageLines) break;
-        const char* line = g_browserPage[idx];
-        u32 col = GpuColor(210, 232, 246);
-        if (line[0] == '[') col = GpuColor(120, 225, 255);
-        else if (line[0] == '-' && line[1] == '-') col = GpuColor(140, 170, 200);
-        GpuDrawText(line, x + g_pad + 4, y + i * g_lineH, col);
-    }
+    HtmlRender(g_htmlBlocks, g_htmlCount, x + g_pad + 4, y,
+               w - 2 * g_pad - 4, h, g_browserScroll, g_lineH);
     GpuResetClip();
 }
 
