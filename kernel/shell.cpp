@@ -24,6 +24,7 @@
 #include "icons.h"
 #include "drv.h"
 #include "ramfs.h"
+#include "virtio.h"
 #include "d2d1.h"
 #include "glass.h"
 #include "ui.h"
@@ -142,6 +143,7 @@ static void cmd_help()
          "  settings      open the Settings app\n"
          "  start         toggle the Start menu\n"
          "  desktop       show the desktop (minimise all)\n"
+         "  virtio        list detected VirtIO devices\n"
          "  office        open Notepad Office (word processor)\n"
          "  paint         open Paint Studio (image editor)\n"
          "  notepad       open a plain-text editor\n"
@@ -310,6 +312,15 @@ static void run_command(const char* line)
         StartMenuToggle();
     else if (strcmp(cmd, "desktop") == 0)
         WmShowDesktop();
+    else if (strcmp(cmd, "virtio") == 0) {
+        if (VirtioCount() == 0)
+            emit("VirtIO: none detected");
+        for (int i = 0; i < VirtioCount(); ++i) {
+            char b[160];
+            format(b, sizeof(b), "  %s", VirtioLine(i));
+            emit(b);
+        }
+    }
     else if (strcmp(cmd, "office") == 0 || strcmp(cmd, "word") == 0)
         run_exec("OFFICE.EXE");
     else if (strcmp(cmd, "paint") == 0 || strcmp(cmd, "ps") == 0)
@@ -694,6 +705,7 @@ void ShellInit()
     WifiInit();
     DrvInitAll();
     NetInit();
+    VirtioInit();
     FilesInit();
     SettingsInit();
     StartMenuInit();
