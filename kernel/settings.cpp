@@ -8,6 +8,7 @@
 #include "format.h"
 #include "net.h"
 #include "gfx3d.h"
+#include "glass.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS Settings — a Windows 11-inspired control panel.
@@ -175,7 +176,15 @@ static void draw_slider(int x, int y, int w, int h, int value, u32 accent,
 
 static void card(int x, int y, int w, int h, const Palette& p, bool hover)
 {
-    GpuFillRoundRect(x, y, w, h, 8, hover ? p.cardHover : p.card);
+    // Settings cards are glass: a light theme uses frosted white over the
+    // blurred desktop, dark theme uses translucent dark grey.  Hover lifts
+    // the fill slightly while keeping the same material language.
+    bool light = (g_theme == 1);
+    GlassStyle s = glassCard(light, 10);
+    s.tint = hover ? p.cardHover : p.card;
+    s.fillAlpha = light ? (hover ? (u8)196 : (u8)172)
+                        : (hover ? (u8)172 : (u8)146);
+    glassDraw(x, y, w, h, s);
 }
 
 static void row_text(const char* label, const char* sub, int x, int y,
@@ -509,12 +518,15 @@ void SettingsDraw(int x, int y, int w, int h, int mx, int my)
     SLayout L;
     layout(x, y, w, h, L);
     Palette p = pal();
-    GpuFillRect(x, y, w, h, p.bg);
+    // Translucent wash over the window's frosted body: keeps text crisp while
+    // letting the blurred desktop tint the large surface.
+    GpuFillRectAlpha(x, y, w, h, p.bg, g_theme == 1 ? (u8)224 : (u8)214);
 
     // Navigation rail.
     if (L.navW) {
-        GpuFillRect(x, y, L.navW, h, g_theme == 1 ? GpuColor(236, 236, 240)
-                                                  : GpuColor(27, 27, 30));
+        GpuFillRectAlpha(x, y, L.navW, h,
+                         g_theme == 1 ? GpuColor(236, 236, 240) : GpuColor(27, 27, 30),
+                         g_theme == 1 ? (u8)180 : (u8)170);
         GpuDrawText("设置", x + 18, y + 16, p.text, 2);
         int yy = y + L.headH + 30;
         int rowH = L.fh + 16;

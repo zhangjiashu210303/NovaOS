@@ -7,6 +7,7 @@
 #include "bootfs.h"
 #include "sysmem.h"
 #include "shell.h"
+#include "glass.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS Start menu — a centred, rounded panel above the taskbar with a
@@ -138,17 +139,20 @@ void StartMenuDraw(int mx, int my, int barH)
     layout(barH, &g_px, &g_py, &g_pw, &g_ph);
     int fh = GpuTextHeight(1);
 
-    // Panel with soft shadow.
+    // Deep frosted-glass panel: soft shadow, then a deep translucent fill over
+    // the blurred desktop, a low-contrast hairline and a top specular sheen.
     GpuFillRoundRect(g_px + 6, g_py + 8, g_pw, g_ph, 14, GpuColor(0, 0, 0));
-    GpuFillRoundRect(g_px, g_py, g_pw, g_ph, 14, GpuColor(36, 36, 41));
-    GpuDrawRect(g_px, g_py, g_pw, g_ph, GpuColor(84, 84, 94), 1);
+    glassDraw(g_px, g_py, g_pw, g_ph, glassDeep(14));
 
     int pad = 22;
     int cx = g_px + pad, cw = g_pw - 2 * pad;
 
     // Search box.
     int sy = g_py + 18, sh = fh + 18;
-    GpuFillRoundRect(cx, sy, cw, sh, sh / 2, GpuColor(24, 24, 28));
+    GpuGlassPanel(cx, sy, cw, sh, sh / 2,
+                  GpuColor(18, 20, 26), 150, 8,
+                  GpuColor(200, 214, 232), 44,
+                  GpuColor(255, 255, 255), 20);
     IconDraw(ICON_SEARCH, cx + 10, sy + (sh - 16) / 2, 16);
     if (g_query[0]) {
         GpuDrawText(g_query, cx + 32, sy + (sh - fh) / 2, GpuColor(232, 238, 244));
@@ -178,7 +182,10 @@ void StartMenuDraw(int mx, int my, int barH)
         if (ay + cellH > g_py + g_ph - 138) break;
         bool hover = mx >= ax && mx < ax + cellW && my >= ay && my < ay + cellH;
         if (hover || g_focus == i)
-            GpuFillRoundRect(ax + 2, ay, cellW - 4, cellH - 4, 6, GpuColor(58, 60, 68));
+            GpuGlassPanel(ax + 2, ay, cellW - 4, cellH - 4, 8,
+                          GpuColor(90, 132, 178), 120, 6,
+                          GpuColor(210, 230, 250), 60,
+                          GpuColor(255, 255, 255), 40);
         IconDraw(k_pins[i].icon, ax + (cellW - iconSize) / 2, ay + 6, iconSize);
         char label[32];
         fit_label(k_pins[i].label, label, sizeof(label), cellW - 16);
@@ -196,7 +203,7 @@ void StartMenuDraw(int mx, int my, int barH)
     // Recommended strip (only when not searching).
     if (!g_query[0]) {
         int ry = g_py + g_ph - 132;
-        GpuFillRect(cx, ry - 12, cw, 1, GpuColor(60, 60, 68));
+        GpuFillRect(cx, ry - 12, cw, 1, GpuColor(120, 132, 150));
         GpuDrawText("推荐的文件", cx, ry, GpuColor(210, 218, 226));
         ry += fh + 12;
         int recs = BootFsCount() < 3 ? BootFsCount() : 3;
@@ -204,7 +211,10 @@ void StartMenuDraw(int mx, int my, int barH)
         for (int i = 0; i < recs; ++i) {
             int rx = cx + i * recW;
             bool hover = mx >= rx && mx < rx + recW && my >= ry && my < ry + 40;
-            if (hover) GpuFillRoundRect(rx, ry, recW - 8, 38, 5, GpuColor(56, 58, 66));
+            if (hover) GpuGlassPanel(rx, ry, recW - 8, 38, 7,
+                                     GpuColor(88, 128, 172), 110, 5,
+                                     GpuColor(210, 230, 250), 54,
+                                     GpuColor(255, 255, 255), 34);
             IconDraw(ICON_FILE, rx + 4, ry + 8, 20);
             char name[32];
             fit_label(BootFsName(i), name, sizeof(name), recW - 34);
@@ -214,14 +224,20 @@ void StartMenuDraw(int mx, int my, int barH)
 
     // Bottom bar: user profile + power button.
     int by = g_py + g_ph - 48;
-    GpuFillRoundRect(g_px + 12, by, g_pw - 24, 40, 8, GpuColor(44, 44, 50));
+    GpuGlassPanel(g_px + 12, by, g_pw - 24, 40, 10,
+                  GpuColor(52, 56, 64), 130, 6,
+                  GpuColor(200, 214, 232), 40,
+                  GpuColor(255, 255, 255), 28);
     GpuFillCircle(g_px + 36, by + 20, 14, GpuColor(60, 130, 210));
     GpuDrawText("N", g_px + 31, by + 9, GpuColor(255, 255, 255));
     GpuDrawText("Nova 用户", g_px + 58, by + 12, GpuColor(224, 230, 238));
     int powerX = g_px + g_pw - 56;
     bool powerHover = mx >= powerX && mx < powerX + 36 && my >= by && my < by + 40;
-    GpuFillRoundRect(powerX, by + 2, 36, 36, 6,
-                     powerHover ? GpuColor(72, 74, 82) : GpuColor(52, 54, 60));
+    GpuGlassPanel(powerX, by + 2, 36, 36, 8,
+                  powerHover ? GpuColor(214, 72, 82) : GpuColor(60, 62, 70),
+                  powerHover ? 170 : 120, 4,
+                  GpuColor(230, 240, 250), powerHover ? 80 : 40,
+                  GpuColor(255, 255, 255), 34);
     int pcx = powerX + 18, pcy = by + 20;
     GpuDrawLine(pcx, pcy - 9, pcx, pcy + 1, GpuColor(230, 236, 244));
     GpuDrawRect(pcx - 7, pcy - 2, 14, 7, GpuColor(230, 236, 244), 2);
@@ -234,14 +250,18 @@ void StartMenuDraw(int mx, int my, int barH)
         int mxp = powerX - mw + 36, myp = by - mh - 8;
         if (myp < g_py + 4) myp = g_py + 4;
         GpuFillRoundRect(mxp + 3, myp + 4, mw, mh, 8, GpuColor(0, 0, 0));
-        GpuFillRoundRect(mxp, myp, mw, mh, 8, GpuColor(52, 52, 58));
-        GpuDrawRect(mxp, myp, mw, mh, GpuColor(96, 96, 104), 1);
+        GpuGlassPanel(mxp, myp, mw, mh, 10,
+                      GpuColor(40, 44, 52), 200, 18,
+                      GpuColor(200, 214, 232), 70,
+                      GpuColor(255, 255, 255), 40);
         const char* labels[] = { "睡眠", "关机", "重启" };
         for (int i = 0; i < 3; ++i) {
             bool h = mx >= mxp && mx < mxp + mw && my >= myp + 4 + i * 30 &&
                      my < myp + 4 + (i + 1) * 30;
-            if (h) GpuFillRoundRect(mxp + 3, myp + 4 + i * 30, mw - 6, 28, 4,
-                                    GpuColor(70, 72, 80));
+            if (h) GpuGlassPanel(mxp + 3, myp + 4 + i * 30, mw - 6, 28, 6,
+                                 GpuColor(80, 120, 166), 120, 4,
+                                 GpuColor(210, 230, 250), 50,
+                                 GpuColor(255, 255, 255), 30);
             GpuDrawText(labels[i], mxp + 14, myp + 9 + i * 30,
                         GpuColor(226, 232, 240));
         }

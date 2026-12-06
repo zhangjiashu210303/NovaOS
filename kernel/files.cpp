@@ -8,6 +8,7 @@
 #include "idt.h"
 #include "format.h"
 #include "wm.h"
+#include "glass.h"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -403,15 +404,22 @@ static void fit_px(const char* src, char* dst, usize cap, int maxPx)
 static void nav_button(int bx, int by, int size, int icon, bool hover, bool enabled)
 {
     u32 col = !enabled ? GpuColor(90, 94, 100) :
-              hover ? GpuColor(70, 74, 82) : GpuColor(52, 54, 60);
-    GpuFillRoundRect(bx, by, size, size, 4, col);
+              hover ? GpuColor(88, 120, 156) : GpuColor(52, 56, 64);
+    GpuGlassPanel(bx, by, size, size, 6,
+                  col, hover ? (u8)150 : (u8)100, 4,
+                  GpuColor(210, 226, 244), hover ? (u8)60 : (u8)26,
+                  GpuColor(255, 255, 255), hover ? (u8)48 : (u8)24);
     if (enabled) IconDraw(icon, bx + (size - 20) / 2, by + (size - 20) / 2, 20);
 }
 
 static void cmd_button(int bx, int by, int bw, int bh, int icon, const char* label,
                        bool hover, int fh)
 {
-    GpuFillRoundRect(bx, by, bw, bh, 4, hover ? GpuColor(70, 74, 82) : GpuColor(48, 49, 54));
+    GpuGlassPanel(bx, by, bw, bh, 6,
+                  hover ? GpuColor(88, 120, 156) : GpuColor(50, 54, 62),
+                  hover ? (u8)148 : (u8)96, 4,
+                  GpuColor(210, 226, 244), hover ? (u8)58 : (u8)24,
+                  GpuColor(255, 255, 255), hover ? (u8)46 : (u8)22);
     if (icon >= 0) IconDraw(icon, bx + 5, by + (bh - 20) / 2, 20);
     int tx = bx + (icon >= 0 ? 28 : 8);
     char txt[32];
@@ -436,10 +444,10 @@ static const NavItem kPc[] = {
 
 static void draw_nav_pane(const FLayout& L, int mx, int my)
 {
-    GpuFillRect(L.x, L.y + L.navH + L.cmdH, L.paneW,
-                L.h - L.navH - L.cmdH, GpuColor(32, 32, 36));
+    GpuFillRectAlpha(L.x, L.y + L.navH + L.cmdH, L.paneW,
+                L.h - L.navH - L.cmdH, GpuColor(26, 29, 35), 150);
     GpuFillRect(L.x + L.paneW - 1, L.y + L.navH + L.cmdH, 1,
-                L.h - L.navH - L.cmdH, GpuColor(56, 56, 62));
+                L.h - L.navH - L.cmdH, GpuColor(96, 106, 122));
     int yy = L.y + L.navH + L.cmdH + 8;
     const int rowH = L.fh + 12;
     GpuDrawText("快速访问", L.x + 12, yy, GpuColor(130, 138, 148));
@@ -449,8 +457,11 @@ static void draw_nav_pane(const FLayout& L, int mx, int my)
         bool hover = mx >= L.x + 4 && mx < L.x + L.paneW - 4 &&
                      my >= yy - 2 && my < yy + rowH - 2;
         if (sel || hover)
-            GpuFillRoundRect(L.x + 4, yy - 2, L.paneW - 8, rowH - 2, 4,
-                             sel ? GpuColor(52, 76, 96) : GpuColor(58, 59, 64));
+            GpuGlassPanel(L.x + 4, yy - 2, L.paneW - 8, rowH - 2, 6,
+                          sel ? GpuColor(64, 124, 178) : GpuColor(66, 70, 80),
+                          sel ? (u8)140 : (u8)96, 4,
+                          GpuColor(210, 230, 250), sel ? (u8)54 : (u8)24,
+                          GpuColor(255, 255, 255), sel ? (u8)40 : (u8)20);
         IconDraw(kQuick[i].icon, L.x + 10, yy - 2, 18);
         GpuDrawText(kQuick[i].label, L.x + 34, yy,
                     sel ? GpuColor(235, 245, 255) : GpuColor(205, 211, 218));
@@ -464,8 +475,11 @@ static void draw_nav_pane(const FLayout& L, int mx, int my)
         bool hover = mx >= L.x + 4 && mx < L.x + L.paneW - 4 &&
                      my >= yy - 2 && my < yy + rowH - 2;
         if (sel || hover)
-            GpuFillRoundRect(L.x + 4, yy - 2, L.paneW - 8, rowH - 2, 4,
-                             sel ? GpuColor(52, 76, 96) : GpuColor(58, 59, 64));
+            GpuGlassPanel(L.x + 4, yy - 2, L.paneW - 8, rowH - 2, 6,
+                          sel ? GpuColor(64, 124, 178) : GpuColor(66, 70, 80),
+                          sel ? (u8)140 : (u8)96, 4,
+                          GpuColor(210, 230, 250), sel ? (u8)54 : (u8)24,
+                          GpuColor(255, 255, 255), sel ? (u8)40 : (u8)20);
         IconDraw(kPc[i].icon, L.x + 10, yy - 2, 18);
         char txt[32];
         fit_px(kPc[i].label, txt, sizeof(txt), L.paneW - 40);
@@ -534,8 +548,11 @@ static void draw_grid(const FLayout& L, int mx, int my)
         bool sel = i == g_sel;
         bool hover = mx >= cx && mx < cx + L.cellW && my >= cy && my < cy + L.cellH;
         if (sel || hover)
-            GpuFillRoundRect(cx + 2, cy + 2, L.cellW - 6, L.cellH - 6, 5,
-                             sel ? GpuColor(45, 82, 110) : GpuColor(52, 53, 58));
+            GpuGlassPanel(cx + 2, cy + 2, L.cellW - 6, L.cellH - 6, 8,
+                          sel ? GpuColor(56, 122, 178) : GpuColor(64, 68, 78),
+                          sel ? (u8)128 : (u8)88, 5,
+                          GpuColor(210, 230, 250), sel ? (u8)52 : (u8)24,
+                          GpuColor(255, 255, 255), sel ? (u8)40 : (u8)20);
         IconDraw(g_entries[i].icon, cx + (L.cellW - iconSize) / 2 - 2,
                  cy + 10, iconSize);
         char txt[64];
@@ -627,14 +644,19 @@ static void draw_context_menu()
     int n = menu_count();
     int rowH = GpuTextHeight(1) + 14;
     int w = g_menuW, h = n * rowH + 8;
-    GpuFillRoundRect(g_menuX + 3, g_menuY + 4, w, h, 6, GpuColor(0, 0, 0));
-    GpuFillRoundRect(g_menuX, g_menuY, w, h, 6, GpuColor(48, 48, 53));
-    GpuDrawRect(g_menuX, g_menuY, w, h, GpuColor(84, 84, 92), 1);
+    GpuFillRoundRect(g_menuX + 3, g_menuY + 4, w, h, 8, GpuColor(0, 0, 0));
+    GpuGlassPanel(g_menuX, g_menuY, w, h, 10,
+                  GpuColor(38, 42, 50), 205, 18,
+                  GpuColor(200, 216, 236), 56,
+                  GpuColor(255, 255, 255), 34);
     const MenuItem* items = menu_items();
     for (int i = 0; i < n; ++i) {
         int ry = g_menuY + 4 + i * rowH;
         if (i == g_menuHover)
-            GpuFillRoundRect(g_menuX + 3, ry, w - 6, rowH, 4, GpuColor(64, 90, 112));
+            GpuGlassPanel(g_menuX + 3, ry, w - 6, rowH, 6,
+                          GpuColor(70, 122, 172), 130, 4,
+                          GpuColor(210, 230, 250), 50,
+                          GpuColor(255, 255, 255), 34);
         IconDraw(items[i].icon, g_menuX + 8, ry + (rowH - 18) / 2, 18);
         GpuDrawText(items[i].label, g_menuX + 34, ry + (rowH - GpuTextHeight(1)) / 2,
                     GpuColor(226, 232, 238));
@@ -647,11 +669,13 @@ static void draw_properties(const FLayout& L, int mx, int my)
     int ph = L.gh < 360 ? L.gh - 40 : 360;
     int px = L.gx + (L.gw - pw) / 2;
     int py = L.gy + (L.gh - ph) / 2;
-    GpuFillRoundRect(px + 4, py + 6, pw, ph, 8, GpuColor(0, 0, 0));
-    GpuFillRoundRect(px, py, pw, ph, 8, GpuColor(36, 36, 40));
-    GpuDrawRect(px, py, pw, ph, GpuColor(96, 96, 104), 1);
+    GpuFillRoundRect(px + 4, py + 6, pw, ph, 10, GpuColor(0, 0, 0));
+    GpuGlassPanel(px, py, pw, ph, 12,
+                  GpuColor(34, 38, 46), 205, 20,
+                  GpuColor(200, 216, 236), 60,
+                  GpuColor(255, 255, 255), 38);
     int th = L.fh + 24;
-    GpuFillRoundRect(px, py, pw, th, 8, GpuColor(44, 44, 49));
+    GpuFillRoundRectAlpha(px, py, pw, th, 10, GpuColor(52, 58, 68), 180);
     GpuDrawText("属性", px + 16, py + (th - L.fh) / 2, GpuColor(234, 238, 244));
     int cx = px + pw - 10 - L.fh, cy = py + 8;
     GpuDrawLine(cx, cy, cx + L.fh, cy + L.fh, GpuColor(220, 224, 230));
@@ -691,10 +715,13 @@ void FilesDraw(int x, int y, int w, int h, int mx, int my)
     FLayout L;
     layout(x, y, w, h, L);
     g_lastX = x; g_lastY = y; g_lastW = w; g_lastH = h;
-    GpuFillRect(x, y, w, h, GpuColor(28, 28, 31));
+    // Dark frosted surface: translucent wash over the window's blurred body,
+    // so the wallpaper colour permeates the card grid without hurting text.
+    GpuFillRectAlpha(x, y, w, h, GpuColor(24, 27, 33), 176);
 
-    // Navigation strip.
-    GpuFillRect(x, y, w, L.navH, GpuColor(43, 43, 46));
+    // Navigation strip (glass).
+    GpuFillRectAlpha(x, y, w, L.navH, GpuColor(44, 48, 56), 170);
+    GpuFillRect(x, y + L.navH - 1, w, 1, GpuColor(96, 106, 122));
     int by = y + 4;
     nav_button(L.backX, by, L.navBtnW, ICON_BACK,
                mx >= L.backX && mx < L.backX + L.navBtnW && my >= by && my < by + L.navBtnW,
@@ -708,7 +735,10 @@ void FilesDraw(int x, int y, int w, int h, int mx, int my)
     nav_button(L.refreshX, by, L.navBtnW, ICON_REFRESH,
                mx >= L.refreshX && mx < L.refreshX + L.navBtnW && my >= by && my < by + L.navBtnW,
                true);
-    GpuFillRoundRect(L.crumbX, by + 1, L.crumbW, L.navBtnW - 2, 5, GpuColor(32, 32, 35));
+    GpuGlassPanel(L.crumbX, by + 1, L.crumbW, L.navBtnW - 2, 7,
+                  GpuColor(38, 42, 50), 120, 4,
+                  GpuColor(200, 216, 236), 30,
+                  GpuColor(255, 255, 255), 22);
     IconDraw(ICON_COMPUTER, L.crumbX + 6, by + 5, 18);
     char crumb[128];
     if (g_view == FV_COMPUTER)

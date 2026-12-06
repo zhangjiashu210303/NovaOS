@@ -354,6 +354,155 @@ void GpuGradientV(int x, int y, int w, int h, u32 top, u32 bottom)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Glassmorphism primitives.
+// ---------------------------------------------------------------------------
+
+// Scratch lines for the separable blur.  Max UI surface width is 8192.
+static u32 g_blurA[8192];
+static u32 g_blurB[8192];
+
+// Box-blur a single line of `n` pixels with edge replication.  Sliding-window
+// accumulation keeps the cost linear in n regardless of the radius.
+static void blur_line(const u32* src, u32* dst, int n, int radius)
+{
+    if (n <= 0) return;
+    if (radius < 1) { memcpy(dst, src, (usize)n * 4); return; }
+    if (radius > n - 1) radius = n - 1;
+    const int win = 2 * radius + 1;
+    u64 sr = 0, sg = 0, sb = 0;
+    // Prime the window with indices [-radius .. radius], clamped to edges.
+    for (int k = -radius; k <= radius; ++k) {
+        int idx = k < 0 ? 0 : (k >= n ? n - 1 : k);
+        u32 c = src[idx];
+        sr += (c >> 16) & 0xFF;
+        sg += (c >> 8) & 0xFF;
+        sb += c & 0xFF;
+    }
+    for (int i = 0; i < n; ++i) {
+        dst[i] = (u32)(((sr / win) << 16) | ((sg / win) << 8) | (sb / win));
+        // Slide: drop the pixel leaving on the left, add the one entering right.
+        int outIdx = i - radius;
+        if (outIdx < 0) outIdx = 0;
+        u32 oc = src[outIdx];
+        sr -= (oc >> 16) & 0xFF; sg -= (oc >> 8) & 0xFF; sb -= oc & 0xFF;
+        int inIdx = i + radius + 1;
+        if (inIdx >= n) inIdx = n - 1;
+        u32 ic = src[inIdx];
+        sr += (ic >> 16) & 0xFF; sg += (ic >> 8) & 0xFF; sb += ic & 0xFF;
+    }
+}
+
+void GpuBlurRect(int x, int y, int w, int h, int radius)
+{
+    if (w <= 0 || h <= 0 || radius < 1) return;
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    if (x2 <= x1 || y2 <= y1) return;
+    if (radius > 40) radius = 40;
+    const int cw = x2 - x1, ch = y2 - y1;
+
+    // Horizontal pass.
+    for (int yy = y1; yy < y2; ++yy) {
+        u32* row = g_info.back + (usize)yy * g_stride;
+        for (int xx = 0; xx < cw; ++xx) g_blurA[xx] = row[x1 + xx];
+        blur_line(g_blurA, g_blurB, cw, radius);
+        for (int xx = 0; xx < cw; ++xx) row[x1 + xx] = g_blurB[xx];
+    }
+    // Vertical pass.
+    for (int xx = x1; xx < x2; ++xx) {
+        for (int yy = 0; yy < ch; ++yy)
+            g_blurA[yy] = g_info.back[(usize)(y1 + yy) * g_stride + xx];
+        blur_line(g_blurA, g_blurB, ch, radius);
+        for (int yy = 0; yy < ch; ++yy)
+            g_info.back[(usize)(y1 + yy) * g_stride + xx] = g_blurB[yy];
+    }
+}
+
+// Rounded-rectangle coverage test, mirrored on all four corners.
+static bool round_contains(int px, int py, int x, int y, int w, int h, int r)
+{
+    if (px < x || px >= x + w || py < y || py >= y + h) return false;
+    if (r <= 0) return true;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    int cx, cy;
+    if (px < x + r) cx = x + r; else if (px >= x + w - r) cx = x + w - r - 1; else cx = px;
+    if (py < y + r) cy = y + r; else if (py >= y + h - r) cy = y + h - r - 1; else cy = py;
+    if (cx == px && cy == py) return true; // interior
+    int dx = px - cx, dy = py - cy;
+    return (dx * dx + dy * dy) <= r * r;
+}
+
+void GpuFillRoundRectAlpha(int x, int y, int w, int h, int radius, u32 color, u8 alpha)
+{
+    if (w <= 0 || h <= 0 || alpha == 0) return;
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    for (int yy = y1; yy < y2; ++yy) {
+        u32* row = g_info.back + (usize)yy * g_stride;
+        for (int xx = x1; xx < x2; ++xx)
+            if (round_contains(xx, yy, x, y, w, h, radius))
+                row[xx] = GpuBlend(row[xx], color, alpha);
+    }
+}
+
+void GpuDrawRoundRectAlpha(int x, int y, int w, int h, int radius, u32 color, u8 alpha, int thickness)
+{
+    if (w <= 0 || h <= 0 || alpha == 0) return;
+    if (thickness < 1) thickness = 1;
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    int ir = radius > thickness ? radius - thickness : 0;
+    for (int yy = y1; yy < y2; ++yy) {
+        u32* row = g_info.back + (usize)yy * g_stride;
+        for (int xx = x1; xx < x2; ++xx) {
+            bool outer = round_contains(xx, yy, x, y, w, h, radius);
+            bool inner = round_contains(xx, yy, x + thickness, y + thickness,
+                                        w - 2 * thickness, h - 2 * thickness, ir);
+            if (outer && !inner)
+                row[xx] = GpuBlend(row[xx], color, alpha);
+        }
+    }
+}
+
+void GpuDrawRoundRect(int x, int y, int w, int h, int radius, u32 color, int thickness)
+{
+    GpuDrawRoundRectAlpha(x, y, w, h, radius, color, 255, thickness);
+}
+
+void GpuTopHighlight(int x, int y, int w, int radius, u32 color, u8 alpha)
+{
+    if (w <= 0 || alpha == 0) return;
+    if (radius > w / 2) radius = w / 2;
+    GpuFillRectAlpha(x + radius, y, w - 2 * radius, 1, color, alpha);
+    // Fade the extreme corners so the highlight tapers with the curvature.
+    if (radius > 2) {
+        GpuFillRectAlpha(x + radius / 2, y + 1, radius / 2, 1, color, (u8)(alpha / 2));
+        GpuFillRectAlpha(x + w - radius, y + 1, radius / 2, 1, color, (u8)(alpha / 2));
+    }
+}
+
+void GpuGlassPanel(int x, int y, int w, int h, int radius,
+                   u32 tint, u8 fillAlpha, int blurRadius,
+                   u32 border, u8 borderAlpha, u32 highlight, u8 highlightAlpha)
+{
+    if (w <= 0 || h <= 0) return;
+    if (blurRadius > 0) GpuBlurRect(x, y, w, h, blurRadius);
+    GpuFillRoundRectAlpha(x, y, w, h, radius, tint, fillAlpha);
+    if (borderAlpha > 0) GpuDrawRoundRectAlpha(x, y, w, h, radius, border, borderAlpha, 1);
+    if (highlightAlpha > 0) GpuTopHighlight(x, y, w, radius, highlight, highlightAlpha);
+}
+
 void GpuDrawChar(char c, int x, int y, u32 color, int scale)
 {
     if (scale < 1) scale = 1;

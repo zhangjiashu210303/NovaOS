@@ -25,6 +25,7 @@
 #include "drv.h"
 #include "ramfs.h"
 #include "d2d1.h"
+#include "glass.h"
 #include "html.h"
 #include "browser_page.h"
 #include "net.h"
@@ -982,6 +983,16 @@ struct TaskButton {
     const char* tip;
 };
 
+// Capsule navigation: each button eases between its icon-only width and an
+// expanded width that reveals its label.  g_btnAnim[] is 0..256; only the draw
+// path advances it, so click hit-testing always sees a stable, consistent rect.
+#define TB_MAX 10
+static int  g_btnAnim[TB_MAX] = { 0 };
+static bool g_btnAnimating = false;
+static const char* k_btnLabels[TB_MAX] = {
+    "开始", "搜索", "终端", "文件", "设置", "浏览器", "Wi-Fi", "监视器", "3D", "电源"
+};
+
 static int taskbar_buttons(TaskButton* buttons)
 {
     int barH = WmTaskbarHeight();
@@ -994,13 +1005,40 @@ static int taskbar_buttons(TaskButton* buttons)
     static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "SETTINGS",
                                   "WEB", "WIFI", "SYSTEM", "3D", "PWR" };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
+    // Expanded buttons grow to reveal their label; neighbours shift smoothly.
+    int extra = g_compact ? 26 : 46;
     int totalW = count * size + (count - 1) * gap + (g_compact ? 16 : 24);
+    for (int i = 0; i < count; ++i)
+        totalW += (extra * g_btnAnim[i]) / 256;
     int x = (g_lw - totalW) / 2;
     for (int i = 0; i < count; ++i) {
-        buttons[i] = { x, y, size, size, kinds[i], tips[i] };
-        x += size + gap;
+        int w = size + (extra * g_btnAnim[i]) / 256;
+        buttons[i] = { x, y, w, size, kinds[i], tips[i] };
+        x += w + gap;
     }
     return count;
+}
+
+// Ease animation state toward hovered/active targets.  Natural ease-out:
+// each frame closes a fixed fraction of the remaining distance.
+static void update_taskbar_anim(int mx, int my)
+{
+    TaskButton buttons[TB_MAX];
+    int nb = taskbar_buttons(buttons);
+    g_btnAnimating = false;
+    for (int i = 0; i < nb; ++i) {
+        const TaskButton& b = buttons[i];
+        bool hover = mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h;
+        bool active = b.kind < 100 && WmIndexByKind(b.kind) >= 0 &&
+                      !WmAt(WmIndexByKind(b.kind))->minimized;
+        int target = (hover || active) ? 256 : 0;
+        int& a = g_btnAnim[i];
+        if (a < target)      a = a + (target - a) / 5 + 1;
+        else if (a > target) a = a - (a - target) / 5 - 1;
+        if (a < 0) a = 0;
+        if (a > 256) a = 256;
+        if (a != target) g_btnAnimating = true;
+    }
 }
 
 static void task_icon(int kind, int x, int y, int size, u32 color)
@@ -1063,10 +1101,15 @@ static void task_icon(int kind, int x, int y, int size, u32 color)
 
 static void draw_taskbar(int mx, int my)
 {
+    update_taskbar_anim(mx, my);
     int barH = WmTaskbarHeight();
     int y = g_lh - barH;
-    GpuFillRectAlpha(0, y, g_lw, barH, GpuColor(18, 18, 22), 180);
-    GpuFillRect(0, y, g_lw, 1, GpuColor(60, 60, 68));
+    // Frosted dark-grey taskbar: blur the wallpaper behind it, translucent
+    // fill, a low-contrast hairline and a soft top specular edge.
+    GpuGlassPanel(0, y, g_lw, barH, 0,
+                  GpuColor(24, 26, 32), 150, 22,
+                  GpuColor(200, 214, 232), 30,
+                  GpuColor(255, 255, 255), 46);
     TaskButton buttons[16];
     int nb = taskbar_buttons(buttons);
     for (int i = 0; i < nb; ++i) {
@@ -1074,14 +1117,33 @@ static void draw_taskbar(int mx, int my)
         bool hover = mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h;
         bool active = b.kind < 100 && WmIndexByKind(b.kind) >= 0 &&
                       !WmAt(WmIndexByKind(b.kind))->minimized;
-        u32 base = hover ? GpuColor(72, 74, 82) :
-                   active ? GpuColor(46, 48, 56) : GpuColor(32, 33, 38);
-        GpuFillRoundRect(b.x, b.y, b.w, b.h, g_compact ? 7 : 10, base);
+        int a = g_btnAnim[i];
+        int rr = g_compact ? 9 : 13;
+        // Button capsule: glass on idle, brighter translucent fill on hover,
+        // solid accent-tinted glass when active.
+        u32 fill = active ? GpuColor(70, 140, 205)
+                   : hover ? GpuColor(96, 100, 110) : GpuColor(48, 52, 60);
+        u8  fa   = active ? 150 : hover ? 130 : 96;
+        GpuGlassPanel(b.x, b.y, b.w, b.h, rr,
+                      fill, fa, active ? 10 : 6,
+                      GpuColor(220, 232, 245), active ? 70 : (hover ? 56 : 26),
+                      GpuColor(255, 255, 255), active ? 70 : 34);
+        // Icon stays anchored to the left as the capsule widens.
+        int iconX = b.x + (g_compact ? 3 : 4);
+        task_icon(b.kind, iconX, b.y, g_compact ? 34 : 44,
+                  b.kind == 101 ? GpuColor(235, 110, 110) : GpuColor(232, 238, 246));
+        // Label fades in with the expansion.
+        if (a > 60) {
+            int lx = b.x + (g_compact ? 30 : 38);
+            u8 la = (u8)((a - 60) * 255 / (256 - 60));
+            GpuFillRectAlpha(lx, b.y + 3, 1, b.h - 6, GpuColor(255, 255, 255),
+                             (u8)(la / 4));
+            GpuDrawText(k_btnLabels[i], lx + 6, b.y + (b.h - GpuTextHeight()) / 2,
+                        glassTextDark());
+        }
         if (active)
-            GpuFillRect(b.x + b.w / 4, b.y + b.h - 3, b.w / 2, 2,
-                        GpuColor(110, 205, 250));
-        task_icon(b.kind, b.x, b.y, b.w,
-                  b.kind == 101 ? GpuColor(230, 100, 100) : GpuColor(225, 232, 240));
+            GpuFillRect(b.x + b.w / 2 - 8, b.y + b.h - 3, 16, 2,
+                        GpuColor(120, 210, 254));
     }
 
     // Right tray: speaker / network / battery glyphs, clock and date.
@@ -1367,7 +1429,8 @@ void ShellRun()
         int front = WmFront();
         bool animated = (front >= 0 && (WmAt(front)->kind == WM_3D ||
                                         WmAt(front)->kind == WM_APP)) ||
-                        StartMenuIsOpen() || WmSnapTarget() != 0;
+                        StartMenuIsOpen() || WmSnapTarget() != 0 ||
+                        g_btnAnimating;
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
                        g_lastDraw == 0 || animated || (now - g_lastDraw >= 100);
         if (fullDue) {

@@ -2,6 +2,7 @@
 #include "gpu.h"
 #include "heap.h"
 #include "serial.h"
+#include "glass.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS window manager.
@@ -531,17 +532,23 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
             int th = WmTitleHeight();
             int radius = g_screenW < 1440 ? 8 : 12;
             u32 shadow = GpuColor(0, 0, 0);
-            u32 frame  = GpuColor(56, 56, 62);
-            u32 body   = GpuColor(22, 22, 26);
-            u32 bar    = GpuColor(32, 32, 32);   // matches the reference exactly
 
+            // Frosted window shell: shadow, then a translucent glass body that
+            // blurs the desktop beneath, a low-contrast hairline and a top
+            // specular edge.  Content is painted on top and stays fully opaque.
             GpuFillRoundRect(w.x + 6, w.y + 8, w.w, w.h, radius, shadow);
-            GpuFillRoundRect(w.x - 1, w.y - 1, w.w + 2, w.h + 2, radius + 1, frame);
-            GpuFillRoundRect(w.x, w.y, w.w, w.h, radius, body);
+            GpuGlassPanel(w.x, w.y, w.w, w.h, radius,
+                          GpuColor(24, 27, 33), 200, 18,
+                          GpuColor(180, 198, 220), 54,
+                          GpuColor(255, 255, 255), 40);
 
-            // Title bar with round top corners.
-            top_round(w.x, w.y, w.w, th, radius, bar);
-            GpuFillRect(w.x + 2, w.y + th - 2, w.w - 4, 2, GpuColor(60, 60, 66));
+            // Title bar glass, clipped to the rounded top strip.
+            GpuSetClip(w.x, w.y, w.w, th);
+            GpuFillRoundRectAlpha(w.x, w.y, w.w, w.h, radius,
+                                  GpuColor(38, 42, 50), 150);
+            GpuResetClip();
+            GpuFillRect(w.x + 2, w.y + th - 2, w.w - 4, 1,
+                        GpuColor(96, 106, 122));
 
             // Content is clipped inset from the rounded corners.
             int inset = radius - 2;
@@ -581,8 +588,9 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
                 int bx = w.x + w.w - (3 - b) * bw - (2 - b) * gap;
                 bool hover = mx >= bx && mx < bx + bw && my >= w.y && my < w.y + th;
                 if (hover)
-                    GpuFillRect(bx, w.y + 2, bw, th - 4,
-                                b == 2 ? GpuColor(200, 48, 56) : GpuColor(68, 68, 74));
+                    GpuFillRoundRectAlpha(bx + 1, w.y + 3, bw - 2, th - 6, 6,
+                                          b == 2 ? GpuColor(214, 62, 72) : GpuColor(92, 98, 110),
+                                          b == 2 ? 210 : 170);
                 u32 fg = GpuColor(232, 234, 238);
                 if (b == 0) glyph_min(bx, w.y, bw, fg);
                 else if (b == 1) {
@@ -606,8 +614,17 @@ void WmDrawWallpaper(int w, int h)
             u8 r = (u8)((v >> 11) & 0x1F);
             u8 g = (u8)((v >> 5) & 0x3F);
             u8 b = (u8)(v & 0x1F);
-            GpuPixel(x, y, GpuColor((u8)(r * 255 / 31), (u8)(g * 255 / 63),
-                                    (u8)(b * 255 / 31)));
+            // Low-saturation diffuse wash: pull colour toward its luminance,
+            // then apply a soft top-down darkening so translucent glass cards
+            // keep crisp text while the image still tints the backdrop.
+            u32 rr = r * 255 / 31, gg = g * 255 / 63, bb = b * 255 / 31;
+            u32 lum = (rr * 30 + gg * 59 + bb * 11) / 100;
+            rr = (rr * 72 + lum * 28) / 100;
+            gg = (gg * 72 + lum * 28) / 100;
+            bb = (bb * 72 + lum * 28) / 100;
+            u32 shade = 232 - (u32)y * 34 / (h > 0 ? h : 1);  // 232..198
+            rr = rr * shade / 255; gg = gg * shade / 255; bb = bb * shade / 255;
+            GpuPixel(x, y, GpuColor((u8)rr, (u8)gg, (u8)bb));
         }
     }
 }

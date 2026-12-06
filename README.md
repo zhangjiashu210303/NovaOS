@@ -6,6 +6,17 @@ compatibility layer, and support for freestanding Rust programs.
 
 ## Features
 
+- **Liquid Glass UI**: a unified glassmorphism design system (`kernel/glass.h`)
+  applied across the desktop.  `GpuBlurRect` performs a separably-computed
+  sliding-window backdrop blur directly on the framebuffer (O(pixels),
+  radius-independent); glass layers then combine a translucent tint (54% fill,
+  22px blur), a 1px low-contrast hairline and a subtle specular top highlight.
+  Taskbar, Start menu, window chrome, Settings, Explorer and the power flyout
+  share one material spec.  The taskbar uses a capsule navigation that eases
+  open on hover/active with a natural easing curve so neighbours reflow
+  smoothly; the wallpaper uses a low-saturation diffuse wash so colour bleeds
+  through the glass while text stays readable.  Solid primary buttons stay
+  opaque for contrast.
 - UEFI (GOP) boot into long mode, own GDT/IDT/paging, 64 MiB kernel heap.
 - Native GPU driver (no VBE/VESA): Bochs/QEMU **stdvga** (DISPI), **virtio-gpu**
   2D, generic PCI LFB, with a GOP fallback.
