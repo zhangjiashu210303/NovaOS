@@ -18,6 +18,10 @@
 #include "sysmem.h"
 #include "wm.h"
 #include "wifi.h"
+#include "files.h"
+#include "icons.h"
+#include "drv.h"
+#include "d2d1.h"
 
 static const int MAX_LINES = 64;
 static const int LINE_CHARS = 128;
@@ -110,6 +114,7 @@ static void cmd_help()
          "  cat <file>    print a file\n"
          "  ntfsinfo      file system information\n"
          "  sysinfo       CPU / memory / GPU / audio\n"
+         "  drivers       PCI devices and registered drivers\n"
          "  gpu           GPU driver and mode details\n"
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
@@ -120,6 +125,7 @@ static void cmd_help()
          "  gui           open the terminal view\n"
          "  sys           open the system view\n"
          "  web           open the browser view\n"
+         "  files         open the file manager\n"
          "  wifi          show Wi-Fi status\n"
          "  wifi scan     rescan access points\n"
          "  wifi list     list available networks\n"
@@ -198,6 +204,11 @@ static void run_command(const char* line)
         emit(out);
     } else if (strcmp(cmd, "sysinfo") == 0)
         cmd_sysinfo();
+    else if (strcmp(cmd, "drivers") == 0) {
+        char buf[2048];
+        DrvInfo(buf, sizeof(buf));
+        emit(buf);
+    }
     else if (strcmp(cmd, "gpu") == 0)
         cmd_gpu();
     else if (strcmp(cmd, "modes") == 0) {
@@ -234,6 +245,8 @@ static void run_command(const char* line)
         WmOpen(WM_SYSTEM);
     else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0)
         WmOpen(WM_BROWSER);
+    else if (strcmp(cmd, "files") == 0 || strcmp(cmd, "explorer") == 0)
+        WmOpen(WM_FILES);
     else if (strcmp(cmd, "desktop") == 0)
         WmClose(WmFront() >= 0 ? WmAt(WmFront())->kind : WM_TERMINAL);
     else if (strcmp(cmd, "wifi") == 0) {
@@ -590,6 +603,8 @@ void ShellInit()
     g_commandCount = 0;
     WmInit((int)GpuWidth(), (int)GpuHeight());
     WifiInit();
+    DrvInitAll();
+    FilesInit();
     WmSetContentClick(wifi_content_click);
     emit("NovaOS 64  --  NASM + MSVC + QEMU\n");
     emit("GUI desktop online. Click the taskbar icons or type 'help'.\n");
@@ -845,6 +860,10 @@ static void draw_wifi(int x, int y, int w, int h, int mx, int my)
 
 static void wifi_content_click(int kind, int mx, int my)
 {
+    if (kind == WM_FILES) {
+        FilesClick(mx, my);
+        return;
+    }
     if (kind != WM_WIFI)
         return;
     int idx = WmIndexByKind(WM_WIFI);
@@ -882,6 +901,8 @@ static void paint_content(int kind, int x, int y, int w, int h, int mx, int my)
         draw_system_panel(x, y, w, h);
     else if (kind == WM_BROWSER)
         draw_browser(x, y, w, h);
+    else if (kind == WM_FILES)
+        FilesDraw(x, y, w, h, mx, my);
     else if (kind == WM_3D) {
         float yaw = (float)((TimerTicks() / 3) & 63) * 0.09817f;
         float pitch = 0.45f + (float)((TimerTicks() / 7) & 31) * 0.0196f;
@@ -912,13 +933,13 @@ static int taskbar_buttons(TaskButton* buttons)
     int size = g_compact ? 34 : 44;
     int gap = g_compact ? 6 : 10;
     int y = g_lh - barH + (barH - size) / 2;
-    int count = 8;
+    int count = 9;
     int totalW = count * size + (count - 1) * gap + (g_compact ? 16 : 24);
     int x = (g_lw - totalW) / 2;
-    static const int kinds[8] = { WM_TERMINAL, 100, WM_3D, WM_SYSTEM, WM_BROWSER,
-                                  WM_WIFI, WM_TERMINAL, 101 };
-    static const char* tips[8] = { "START", "SEARCH", "3D", "SYSTEM", "WEB",
-                                   "WIFI", "TERM", "PWR" };
+    static const int kinds[9] = { WM_TERMINAL, 100, WM_3D, WM_SYSTEM, WM_BROWSER,
+                                  WM_FILES, WM_WIFI, WM_TERMINAL, 101 };
+    static const char* tips[9] = { "START", "SEARCH", "3D", "SYSTEM", "WEB",
+                                   "FILES", "WIFI", "TERM", "PWR" };
     for (int i = 0; i < count; ++i) {
         buttons[i] = { x, y, size, size, kinds[i], tips[i] };
         x += size + gap;
@@ -960,6 +981,8 @@ static void task_icon(int kind, int x, int y, int size, u32 color)
         GpuDrawLine(cx - r / 2, cy - r / 3, cx, cy, color);
         GpuDrawLine(cx, cy, cx - r / 2, cy + r / 3, color);
         GpuDrawLine(cx + 1, cy + r / 3, cx + r / 2, cy + r / 3, color);
+    } else if (kind == WM_FILES) {       // Explorer folder
+        IconDraw(ICON_FOLDER, x + 4, y + 4, size - 8);
     } else if (kind == WM_WIFI) {        // wireless signal
         int bars = WifiSignalBars();
         for (int b = 0; b < 4; ++b) {
@@ -979,7 +1002,7 @@ static void draw_taskbar(int mx, int my)
     int y = g_lh - barH;
     GpuFillRectAlpha(0, y, g_lw, barH, GpuColor(18, 18, 22), 180);
     GpuFillRect(0, y, g_lw, 1, GpuColor(60, 60, 68));
-    TaskButton buttons[8];
+    TaskButton buttons[9];
     int nb = taskbar_buttons(buttons);
     for (int i = 0; i < nb; ++i) {
         const TaskButton& b = buttons[i];
@@ -1119,7 +1142,7 @@ static void draw_desktop()
 
 static void handle_click(int mx, int my)
 {
-    TaskButton buttons[8];
+    TaskButton buttons[9];
     int nb = taskbar_buttons(buttons);
     for (int i = 0; i < nb; ++i) {
         const TaskButton& b = buttons[i];

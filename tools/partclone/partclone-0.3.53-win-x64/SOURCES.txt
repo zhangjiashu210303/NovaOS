@@ -1,0 +1,14 @@
+partclone 0.3.53 for Windows x64 — corresponding source (GPL-2.0)
+
+partclone 0.3.53 + Windows patches:
+    https://github.com/fiddyschmitt/partclone-for-windows (commit 5db8aa10259d0c92233950d08391a882370bdf94)
+upstream partclone:
+    https://github.com/Thomas-Tsai/partclone/releases/tag/0.3.53
+ntfs-3g/ntfsprogs 2022.10.3 (LGPL/GPL):
+    https://tuxera.com/opensource/ntfs-3g_ntfsprogs-2022.10.3.tgz
+userspace-rcu 0.15.6 (LGPL-2.1):
+    https://lttng.org/files/urcu/userspace-rcu-0.15.6.tar.bz2
+Cygwin runtime and libraries (LGPL-3.0 and others):
+    https://cygwin.com/ (cygwin, e2fsprogs, openssl, zlib, zstd, xxhash,
+    ncurses, libuuid, util-linux, libiconv, gettext — source packages
+    available from any Cygwin mirror)

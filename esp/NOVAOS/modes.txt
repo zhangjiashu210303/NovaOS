@@ -1,0 +1,36 @@
+NovaOS GPU mode report
+requested: 1920x1080 mode=-1
+chosen   : 22
+firmware modes (QueryMode):
+   0: 1280x800 fmt=1
+   1: 640x480 fmt=1
+   2: 800x480 fmt=1
+   3: 800x600 fmt=1
+   4: 832x624 fmt=1
+   5: 960x640 fmt=1
+   6: 1024x600 fmt=1
+   7: 1024x768 fmt=1
+   8: 1152x864 fmt=1
+   9: 1152x870 fmt=1
+  10: 1280x720 fmt=1
+  11: 1280x760 fmt=1
+  12: 1280x768 fmt=1
+  13: 1280x960 fmt=1
+  14: 1280x1024 fmt=1
+  15: 1360x768 fmt=1
+  16: 1366x768 fmt=1
+  17: 1400x1050 fmt=1
+  18: 1440x900 fmt=1
+  19: 1600x900 fmt=1
+  20: 1600x1200 fmt=1
+  21: 1680x1050 fmt=1
+  22: 1920x1080 fmt=1
+  23: 1920x1200 fmt=1
+  24: 1920x1440 fmt=1
+  25: 2000x2000 fmt=1
+  26: 2048x1536 fmt=1
+  27: 2048x2048 fmt=1
+  28: 2560x1440 fmt=1
+  29: 2560x1600 fmt=1
+probed modes (SetMode readback):
+final    : 1920x1080 pitch=7680 format=1 fb=0x0000000080000000

@@ -1,0 +1,26 @@
+# Build outputs
+build/
+programs/build/
+programs/rustwei/target/
+esp/EFI/BOOT/BOOTX64.EFI
+*.obj
+*.lib
+*.exp
+*.map
+*.pdb
+*.ilk
+
+# Disk images and raw framebuffer captures
+*.img
+*.raw
+*.ppm
+*.iso
+
+# Screenshots / logs
+screen*.png
+shot*.png
+*.log
+
+# Local tooling state
+.workbuddy/
+.vs/

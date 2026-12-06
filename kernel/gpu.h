@@ -28,6 +28,8 @@ void GpuPopTarget();
 void GpuPixel(int x, int y, u32 color);
 void GpuFillRect(int x, int y, int w, int h, u32 color);
 void GpuFillRectAlpha(int x, int y, int w, int h, u32 color, u8 alpha);
+// Scale an RGBA8888 bitmap (0xAARRGGBB) into a square and alpha-blend it.
+void GpuDrawIcon(int x, int y, int size, const u32* pixels, int srcW, int srcH);
 void GpuDrawRect(int x, int y, int w, int h, u32 color, int thickness = 1);
 void GpuDrawLine(int x0, int y0, int x1, int y1, u32 color);
 void GpuDrawLineWidth(int x0, int y0, int x1, int y1, u32 color, int width);

@@ -10,7 +10,8 @@ enum WmKind {
     WM_BROWSER  = 3,
     WM_WIFI     = 4,
     WM_APP      = 5,
-    WM_KIND_COUNT = 6,
+    WM_FILES    = 6,
+    WM_KIND_COUNT = 7,
 };
 
 static const int WM_MAX_WINDOWS = 16;

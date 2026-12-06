@@ -1,0 +1,116 @@
+#include "idt.h"
+#include "serial.h"
+
+#pragma pack(push, 1)
+struct IdtGate {
+    u16 offset_low;
+    u16 selector;
+    u8  ist;
+    u8  flags;
+    u16 offset_mid;
+    u32 offset_high;
+    u32 reserved;
+};
+#pragma pack(pop)
+
+extern "C" u64 isr_stub_table[];
+extern "C" void isr_unused();
+
+alignas(16) static IdtGate g_idt[256];
+#pragma pack(push, 1)
+struct IdtPointer {
+    u16 limit;
+    u64 base;
+};
+#pragma pack(pop)
+static IdtPointer g_idtr;
+static volatile u64 g_ticks = 0;
+
+static void set_gate(u8 vector, u64 handler)
+{
+    IdtGate& g = g_idt[vector];
+    g.offset_low = (u16)(handler & 0xFFFF);
+    g.selector = 0x08;              // ring-0 code
+    g.ist = 0;
+    g.flags = 0x8E;                 // present, DPL 0, 64-bit interrupt gate
+    g.offset_mid = (u16)((handler >> 16) & 0xFFFF);
+    g.offset_high = (u32)((handler >> 32) & 0xFFFFFFFF);
+    g.reserved = 0;
+}
+
+void IdtInit()
+{
+    memset(g_idt, 0, sizeof(g_idt));
+    for (int i = 0; i < 256; ++i)
+        set_gate((u8)i, (u64)(usize)&isr_unused);
+    for (int i = 0; i < 48; ++i)
+        set_gate((u8)i, isr_stub_table[i]);
+
+    g_idtr.limit = (u16)(sizeof(g_idt) - 1);
+    g_idtr.base = (u64)(usize)g_idt;
+    idt_load(&g_idtr);
+    serial_printf("IDT: 256 gates installed\n");
+}
+
+void PicInit()
+{
+    // Cascade 8259A: master 0x20-0x27, slave 0x28-0x2f.
+    outb(0x20, 0x11);
+    io_wait();
+    outb(0x21, 0x20);
+    io_wait();
+    outb(0x21, 0x04);
+    io_wait();
+    outb(0x21, 0x01);
+    io_wait();
+
+    outb(0xA0, 0x11);
+    io_wait();
+    outb(0xA1, 0x28);
+    io_wait();
+    outb(0xA1, 0x02);
+    io_wait();
+    outb(0xA1, 0x01);
+    io_wait();
+
+    // IRQ0 timer, IRQ1 keyboard, IRQ2 cascade ( slave PIC -> mouse IRQ12 ).
+    outb(0x21, 0xF8);
+    outb(0xA1, 0xEF);
+    serial_printf("PIC: remapped to 0x20/0x28\n");
+}
+
+void PicEoi(u8 irq)
+{
+    if (irq >= 8)
+        outb(0xA0, 0x20);
+    outb(0x20, 0x20);
+}
+
+void PitInit(u32 hz)
+{
+    u32 divisor = 1193182u / hz;
+    if (!divisor) divisor = 1;
+    outb(0x43, 0x36);              // ch0, LOB/HIB, rate generator, binary
+    outb(0x40, (u8)(divisor & 0xFF));
+    outb(0x40, (u8)((divisor >> 8) & 0xFF));
+    serial_printf("PIT: %u Hz\n", hz);
+}
+
+u64 TimerTicks() { return g_ticks; }
+void TimerAdvance() { ++g_ticks; }
+
+void ExceptionHandler(InterruptRegs* regs)
+{
+    static const char* names[] = {
+        "DIV0", "DEBUG", "NMI", "BREAKPOINT", "OVERFLOW", "BOUND", "INVALID_OP",
+        "NO_FPU", "DOUBLE_FAULT", "FPU_OVERRUN", "INVALID_TSS", "NO_SEGMENT",
+        "STACK_FAULT", "GENERAL_PROTECTION", "PAGE_FAULT", "RESERVED", "FPU_ERROR",
+        "ALIGNMENT", "MACHINE_CHECK", "SIMD", "VIRTUALIZATION", "CONTROL_PROTECTION"
+    };
+    const char* name = regs->vector < 22 ? names[regs->vector] : "UNKNOWN";
+    serial_printf("EXCEPTION %s (%u) rip=%p err=%p cs=%p rsp=%p\n", name,
+                  (u32)regs->vector, regs->rip, regs->error, regs->cs, regs->rsp);
+    if (regs->vector == 14)
+        serial_printf("  CR2=%p\n", read_cr2());
+    cpu_halt();
+}

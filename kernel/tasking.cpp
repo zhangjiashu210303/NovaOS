@@ -1,0 +1,143 @@
+#include "tasking.h"
+#include "gdt.h"
+#include "keyboard.h"
+#include "mouse.h"
+#include "heap.h"
+#include "serial.h"
+#include "format.h"
+
+static const int MAX_TASKS = 12;
+static const u64 STACK_SIZE = 64 * 1024;
+static Task g_tasks[MAX_TASKS];
+static int g_count = 0;
+static int g_current = 0;
+static bool g_ready = false;
+
+extern "C" void TaskTrampoline();
+
+// Interrupts only keep time and collect input.  Task switching happens in
+// thread_yield() through context_switch(), which restores a task's stack.
+extern "C" u64 interrupt_dispatch(InterruptRegs* regs)
+{
+    if (regs->vector < 32) {
+        ExceptionHandler(regs);              // does not return
+        return (u64)(usize)regs;
+    }
+    if (regs->vector == 0x20) {
+        TimerAdvance();
+        PicEoi(0);
+    } else if (regs->vector == 0x21) {
+        KeyboardIrq();
+        PicEoi(1);
+    } else if (regs->vector == 0x2C) {
+        MouseIrq();
+        PicEoi(12);
+    } else if (regs->vector >= 0x20 && regs->vector < 0x30) {
+        PicEoi((u8)(regs->vector - 0x20));
+    }
+    return (u64)(usize)regs;
+}
+
+void TaskTrampoline()
+{
+    Task* self = CurrentTask();
+    if (self && self->entry)
+        self->entry(self->arg);
+    if (self)
+        self->alive = false;
+    for (;;)
+        thread_yield();
+}
+
+void SchedulerInit()
+{
+    memset(g_tasks, 0, sizeof(g_tasks));
+    g_count = 0;
+    g_current = 0;
+    Task* boot = &g_tasks[g_count++];
+    boot->id = 1;
+    boot->rsp = 0;
+    boot->stack_top = 0;
+    boot->alive = true;
+    boot->started = true;
+    strcpy(boot->name, "kernel-main");
+    g_ready = true;
+    serial_printf("Scheduler: main task registered\n");
+}
+
+Task* TaskCreate(const char* name, TaskEntry entry, u64 arg)
+{
+    if (g_count >= MAX_TASKS)
+        return nullptr;
+    u64 flags = irq_save();
+    Task* t = &g_tasks[g_count++];
+    memset(t, 0, sizeof(*t));
+    t->id = g_count;
+    t->stack_base = (u64)(usize)kmalloc_aligned((usize)STACK_SIZE, 16);
+    t->stack_top = (t->stack_base + STACK_SIZE) & ~15ULL;
+    t->entry = entry;
+    t->arg = arg;
+    t->alive = true;
+    t->started = false;
+    if (name)
+        strncpy(t->name, name, 31);
+
+    // Frame consumed by context_switch: FLAGS, r15, r14, r13, r12, rbx, rbp, RET.
+    u64* sp = (u64*)t->stack_top;
+    *--sp = (u64)(usize)&TaskTrampoline;
+    *--sp = 0;                  // rbp
+    *--sp = 0;                  // rbx
+    *--sp = 0;                  // r12
+    *--sp = 0;                  // r13
+    *--sp = 0;                  // r14
+    *--sp = 0;                  // r15
+    *--sp = 0x202;              // RFLAGS (IF set)
+    t->rsp = (u64)(usize)sp;
+    irq_restore(flags);
+    serial_printf("Scheduler: task %u '%s'\n", (u32)t->id, t->name);
+    return t;
+}
+
+void thread_yield()
+{
+    if (!g_ready || g_count < 2)
+        return;
+    Task* cur = &g_tasks[g_current];
+    int next = g_current;
+    for (int step = 0; step < g_count; ++step) {
+        next = (next + 1) % g_count;
+        if (g_tasks[next].alive)
+            break;
+    }
+    if (next == g_current)
+        return;
+    ++cur->slices;
+    g_current = next;
+    Task* nxt = &g_tasks[next];
+    GdtTss()->rsp0 = nxt->stack_top;
+    context_switch(&cur->rsp, nxt->rsp);
+}
+
+Task* CurrentTask() { return g_ready ? &g_tasks[g_current] : nullptr; }
+int CurrentTaskIndex() { return g_current; }
+int TaskCount() { return g_count; }
+Task* TaskAt(int index) { return (index >= 0 && index < g_count) ? &g_tasks[index] : nullptr; }
+
+void SchedulerDump(char* out, usize cap)
+{
+    char line[128];
+    usize pos = 0;
+    out[0] = 0;
+    for (int i = 0; i < g_count; ++i) {
+        Task* t = &g_tasks[i];
+        format(line, sizeof(line), "%c%d %-12s %6llu slices %s\n",
+               i == g_current ? '>' : ' ', (u32)t->id, t->name,
+               (unsigned long long)t->slices, t->alive ? "RUN" : "DEAD");
+        usize n = strlen(line);
+        if (pos + n + 1 >= cap)
+            break;
+        memcpy(out + pos, line, n);
+        pos += n;
+        out[pos] = 0;
+    }
+}

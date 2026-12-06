@@ -1,25 +1,48 @@
 # NovaOS
 
-A 64-bit hobby operating system: NASM + MSVC + QEMU, UEFI-booted, with a
-native graphical desktop, window manager, Wi-Fi support, Rust SDK, and a
-browser engine.
+A small 64-bit hobby operating system: NASM + MSVC + QEMU, UEFI-booted, with a
+native graphical desktop, a PE32+ program loader, a growing Win32/CRT
+compatibility layer, and support for freestanding Rust programs.
 
 ## Features
 
 - UEFI (GOP) boot into long mode, own GDT/IDT/paging, 64 MiB kernel heap.
-- Native GPU drivers (Bochs/QEMU stdvga, virtio-gpu 2D, generic LFB, GOP).
-- Window manager: draggable/resizable rounded windows, dark title bars with
-  minimize/maximize/close, centred taskbar and a tray with live clock.
-- Forest wallpaper embedded as RGB565 and scaled to any supported resolution.
-- Wi-Fi subsystem: PCI detection of Intel/Realtek/Atheros controllers (incl.
-  AX211), software scan/association state, `wifi` shell commands and a GUI
-  settings window. QEMU runs in demo mode when no wireless card is present.
-- Native application SDK: `nova_window_*` drawing API plus a Rust `no_std`
-  demo (`RUSTWEI.EXE`) that creates and draws a window.
-- Browser engine skeleton with HTML/CSS subset roadmap.
-- Adaptive 8x16 / 16x32 native bitmap fonts for crisp text at 1024x768,
-  1366x768 and 4K; 8-pixel width alignment avoids 1366-mode corruption.
-- PE32+ loader with relocations, Win32/CRT shim, NTFS read-only.
+- Native GPU driver (no VBE/VESA): Bochs/QEMU **stdvga** (DISPI), **virtio-gpu**
+  2D, generic PCI LFB, with a GOP fallback.
+- `GPU.CFG` selects `driver=`, `width=`, `height=`, `bpp=` and an optional
+  forced `mode=` (GOP index) from NTFS or the boot ESP.  The firmware mode list
+  is probed by actually calling `SetMode` (some firmware hides the native mode
+  from `QueryMode`); the chosen/best mode is written to `\NOVAOS\MODES.TXT`.
+- Adaptive UI: large panels render at a 1920x1080 logical surface and scale up,
+  while panels below 1440 px wide switch to a compact 8x16 font and tighter
+  layout (so 1024x768 is readable instead of oversized).
+- Smooth pointer: static chrome is cached in a background buffer, and a mouse
+  move only restores the cursor underlay and blits the small dirty rectangle.
+- PS/2 mouse with a Windows-style arrow cursor, keyboard, AC'97 audio,
+  multitasking, NTFS read-only.
+- ACPI power management: `poweroff` walks RSDP -> RSDT/XSDT -> FADT, parses
+  `_S5_` from the DSDT and performs the real S5 transition (QEMU ports are a
+  fallback).  The status bar and `sysinfo` report total physical RAM from the
+  UEFI memory map, separate from the 64 MiB kernel heap.
+- Built-in **nova browser** view (local page skeleton with scrolling), the
+  starting point for the HTML/CSS subset and network stack.
+- PE32+ loader with base relocations, by-name import resolution, and the
+  `nova_*` native API (`nova_print`, `nova_alloc`, `nova_exit`, ...).
+- Win32/CRT shim so static-CRT (`/MT`) MSVC programs run.
+- USB boot: the ESP is preloaded (`\NOVAOS`) so `ls`/`cat`/`run` work on real
+  hardware without an NTFS volume.
+- **rustwei**: a freestanding Rust (`no_std`) program linked to the NovaOS
+  native ABI and run by the PE loader.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `kernel/` | Kernel sources (C++/NASM) |
+| `programs/` | User programs, native API header, Rust crate |
+| `tools/` | QEMU test scripts, USB writer, NTFS image tools |
+| `disk/GPU.CFG` | Default GPU configuration |
+| `build.bat` | Builds `esp/EFI/BOOT/BOOTX64.EFI` |
 
 ## Build
 
@@ -27,16 +50,42 @@ browser engine.
 build.bat
 ```
 
-Programs: `programs\build.bat`, `programs\build_rust.bat`.
+Produces `esp\EFI\BOOT\BOOTX64.EFI`.
 
-## Run
+User programs:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\qemu-local.ps1 -Wait 25
+```bat
+cd programs
+build.bat          rem HELLO.EXE, WINAPI.EXE
+build_real.bat     rem REALAPP.EXE (static CRT)
+build_rust.bat     rem RUSTWEI.EXE (requires Rust + MSVC)
 ```
 
-## Write to USB
+## Run in QEMU
+
+```bat
+powershell -ExecutionPolicy Bypass -File tools\qemu-test.ps1 -Wait 30
+```
+
+## Write a bootable USB
+
+Create the layout once (1 GiB FAT32 ESP labelled `NOVAOS` + exFAT data labelled
+`NOVA-DATA`), then update it elevated:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\update-usb.ps1
 ```
+
+## Rust support
+
+`programs/rustwei` is a `#![no_std]` staticlib for `x86_64-pc-windows-msvc`.
+`programs/build_rust.bat` builds it and links `RUSTWEI.EXE` against
+`programs/novaos.def`.  The C ABI is documented in `programs/novaos_rust.h`.
+
+## Status / limits
+
+- Real Intel/AMD/NVIDIA mode-setting is not implemented; only the generic LFB
+  and GOP fallback are available on such hardware.
+- NTFS is read-only; the exFAT data partition and USB mass storage are not yet
+  readable by the kernel (programs boot from the ESP preload).
+- The Win32 layer covers static-CRT console programs, not real windows/SEH.

@@ -115,10 +115,17 @@ void WmInit(int screenW, int screenH)
     int wh = g_screenW < 1440 ? 360 : 460;
     WmCreate(WM_WIFI, "Wi-Fi settings", (g_screenW - ww) / 2,
              (g_screenH - barH - wh) / 2, ww, wh);
+    // Explorer-sized window, matching the dark Windows 11 reference.
+    int fw = g_screenW < 1440 ? g_screenW - 48 : (g_screenW * 3) / 4;
+    int fh = g_screenH < 800 ? g_screenH - barH - 48 : (g_screenH - barH) * 3 / 4;
+    if (fw < 640) fw = 640;
+    if (fh < 420) fh = 420;
+    WmCreate(WM_FILES, "文件资源管理器", (g_screenW - fw) / 2,
+             (g_screenH - barH - fh) / 2, fw, fh);
     // Only the terminal starts visible; the other views open from the bar.
     for (int k = 1; k < 5; ++k)
         g_windows[WmIndexByKind(k)].minimized = true;
-    WmFocus(WmIndexByKind(WM_TERMINAL));
+    WmFocus(WmIndexByKind(WM_FILES));
 }
 
 int WmCreate(int kind, const char* title, int x, int y, int w, int h)

@@ -2,6 +2,7 @@
 #include "gpu_drv.h"
 #include "font16x32.h"
 #include "font8x16.h"
+#include "font_cjk.h"
 
 static GpuModeInfo g_info{};
 static u32* g_fb = nullptr;
@@ -249,6 +250,30 @@ void GpuFillRectAlpha(int x, int y, int w, int h, u32 color, u8 alpha)
     }
 }
 
+void GpuDrawIcon(int x, int y, int size, const u32* pixels, int srcW, int srcH)
+{
+    if (!pixels || srcW <= 0 || srcH <= 0 || size <= 0)
+        return;
+    int x1 = x, y1 = y, x2 = x + size, y2 = y + size;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    if (x2 <= x1 || y2 <= y1) return;
+    for (int yy = y1; yy < y2; ++yy) {
+        int sy = (yy - y) * srcH / size;
+        u32* row = g_info.back + (usize)yy * g_stride;
+        for (int xx = x1; xx < x2; ++xx) {
+            int sx = (xx - x) * srcW / size;
+            u32 c = pixels[(usize)sy * srcW + sx];
+            u8 a = (u8)(c >> 24);
+            if (!a) continue;
+            if (a == 255) row[xx] = c & 0xFFFFFF;
+            else row[xx] = GpuBlend(row[xx], c & 0xFFFFFF, a);
+        }
+    }
+}
+
 void GpuDrawRect(int x, int y, int w, int h, u32 color, int thickness)
 {
     if (thickness < 1) thickness = 1;
@@ -371,6 +396,41 @@ void GpuDrawChar(char c, int x, int y, u32 color, int scale)
     }
 }
 
+// UTF-8 decode and the embedded CJK subset.  ASCII still uses the fast 8x16 /
+// 16x32 tables; only codepoints above 0x7F consult g_cjkFont.
+static u32 utf8_decode(const char* s, int* len)
+{
+    u8 c = (u8)s[0];
+    if (c < 0x80) { *len = 1; return c; }
+    if ((c & 0xE0) == 0xC0 && ((u8)s[1] & 0xC0) == 0x80) {
+        *len = 2;
+        return ((u32)(c & 0x1F) << 6) | ((u8)s[1] & 0x3F);
+    }
+    if ((c & 0xF0) == 0xE0 && ((u8)s[1] & 0xC0) == 0x80 &&
+        ((u8)s[2] & 0xC0) == 0x80) {
+        *len = 3;
+        return ((u32)(c & 0x0F) << 12) | ((u32)((u8)s[1] & 0x3F) << 6) |
+               ((u8)s[2] & 0x3F);
+    }
+    *len = 1;
+    return '?';
+}
+
+static void draw_cjk(u32 cp, int x, int y, u32 color, int scale)
+{
+    int i = CjkFind(cp);
+    if (i < 0) { GpuDrawChar('?', x, y, color, scale); return; }
+    const u16* rows = g_cjkFont[i].rows;
+    int sx = scale, sy = g_smallFont ? scale : scale * 2;
+    for (int row = 0; row < 16; ++row) {
+        u16 bits = rows[row];
+        if (!bits) continue;
+        for (int col = 0; col < 16; ++col)
+            if (bits & (1 << (15 - col)))
+                GpuFillRect(x + col * sx, y + row * sy, sx, sy, color);
+    }
+}
+
 void GpuDrawText(const char* text, int x, int y, u32 color, int scale)
 {
     if (!text) return;
@@ -379,22 +439,24 @@ void GpuDrawText(const char* text, int x, int y, u32 color, int scale)
     const int ch = (g_smallFont ? 16 : 32) * scale;
     int cx = x;
     while (*text) {
-        char c = *text++;
-        if (c == '\n') {
+        int len = 1;
+        u32 cp = utf8_decode(text, &len);
+        if (cp == '\n') {
             cx = x;
             y += ch;
+            text += len;
             continue;
         }
-        if (c == '\r') {
-            cx = x;
-            continue;
+        if (cp == '\r') { text += len; continue; }
+        if (cp == '\t') { cx += 4 * cw; text += len; continue; }
+        if (cp >= 0x80) {
+            draw_cjk(cp, cx, y, color, scale);
+            cx += 16 * scale;
+        } else {
+            GpuDrawChar((char)cp, cx, y, color, scale);
+            cx += cw;
         }
-        if (c == '\t') {
-            cx += 4 * cw;
-            continue;
-        }
-        GpuDrawChar(c, cx, y, color, scale);
-        cx += cw;
+        text += len;
     }
 }
 
@@ -411,13 +473,15 @@ int GpuTextWidth(const char* text, int scale)
     const int cw = (g_smallFont ? 8 : 16) * scale;
     int maxw = 0, w = 0;
     while (*text) {
-        if (*text == '\n') {
+        int len = 1;
+        u32 cp = utf8_decode(text, &len);
+        if (cp == '\n') {
             if (w > maxw) maxw = w;
             w = 0;
-        } else if (*text != '\r') {
-            w += cw;
+        } else if (cp != '\r') {
+            w += cp >= 0x80 ? 16 * scale : cw;
         }
-        ++text;
+        text += len;
     }
     return w > maxw ? w : maxw;
 }

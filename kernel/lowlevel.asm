@@ -1,0 +1,447 @@
+BITS 64
+
+section .text
+
+; ---------------------------------------------------------------------------
+; Port I/O
+; ---------------------------------------------------------------------------
+global inb
+inb:
+    mov     dx, cx
+    in      al, dx
+    movzx   eax, al
+    ret
+
+global inw
+inw:
+    mov     dx, cx
+    in      ax, dx
+    movzx   eax, ax
+    ret
+
+global ind
+ind:
+    mov     dx, cx
+    in      eax, dx
+    ret
+
+global outb
+outb:
+    mov     r8b, dl
+    mov     dx, cx
+    mov     al, r8b
+    out     dx, al
+    ret
+
+global outw
+outw:
+    mov     r8w, dx
+    mov     dx, cx
+    mov     ax, r8w
+    out     dx, ax
+    ret
+
+global outd
+outd:
+    mov     r8d, edx
+    mov     dx, cx
+    mov     eax, r8d
+    out     dx, eax
+    ret
+
+global io_wait
+io_wait:
+    out     0x80, al
+    ret
+
+global get_rsp
+get_rsp:
+    mov     rax, rsp
+    ret
+
+; Save the current register context into *saveSlot, load newRsp, then return
+; into the restored context.  Called from C++ with the MSVC x64 ABI.
+global context_switch
+context_switch:
+    push    rbp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    pushfq
+    mov     [rcx], rsp
+    mov     rsp, rdx
+    popfq
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+global irq_save
+irq_save:
+    pushfq
+    pop     rax
+    cli
+    ret
+
+global irq_restore
+irq_restore:
+    push    rcx
+    popfq
+    ret
+
+; ---------------------------------------------------------------------------
+; Control registers / MSRs / CPUID / FPU
+; ---------------------------------------------------------------------------
+global read_cr0
+read_cr0:
+    mov     rax, cr0
+    ret
+
+global write_cr0
+write_cr0:
+    mov     cr0, rcx
+    ret
+
+global read_cr3
+read_cr3:
+    mov     rax, cr3
+    ret
+
+global write_cr3
+write_cr3:
+    mov     cr3, rcx
+    ret
+
+global read_cr4
+read_cr4:
+    mov     rax, cr4
+    ret
+
+global write_cr4
+write_cr4:
+    mov     cr4, rcx
+    ret
+
+global read_cr2
+read_cr2:
+    mov     rax, cr2
+    ret
+
+global read_msr
+read_msr:
+    mov     ecx, ecx
+    rdmsr
+    shl     rdx, 32
+    or      rax, rdx
+    ret
+
+global write_msr
+write_msr:
+    mov     r8, rdx
+    mov     ecx, ecx
+    mov     eax, r8d
+    shr     r8, 32
+    mov     edx, r8d
+    wrmsr
+    ret
+
+global read_tsc
+read_tsc:
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    ret
+
+global cpuid_ex
+cpuid_ex:
+    push    rbx
+    mov     r10, r8
+    mov     eax, ecx
+    mov     ecx, edx
+    cpuid
+    mov     [r10], eax
+    mov     [r10 + 4], ebx
+    mov     [r10 + 8], ecx
+    mov     [r10 + 12], edx
+    pop     rbx
+    ret
+
+global fpu_init
+fpu_init:
+    mov     rax, cr0
+    and     rax, ~(1 << 2)      ; CR0.EM = 0
+    or      rax, (1 << 1)       ; CR0.MP = 1
+    mov     cr0, rax
+    mov     rax, cr4
+    or      rax, (1 << 9) | (1 << 10) ; OSFXSR | OSXMMEXCPT
+    mov     cr4, rax
+    fninit
+    ret
+
+global fxsave
+fxsave:
+    fxsave [rcx]
+    ret
+
+global fxrstor
+fxrstor:
+    fxrstor [rcx]
+    ret
+
+; ---------------------------------------------------------------------------
+; GDT / IDT
+; ---------------------------------------------------------------------------
+global gdt_flush
+gdt_flush:
+    lgdt    [rcx]
+    push    qword 0x08
+    lea     rax, [rel .reload]
+    push    rax
+    db      0x48, 0xCB          ; retfq
+.reload:
+    mov     ax, 0x10
+    mov     ds, ax
+    mov     es, ax
+    mov     fs, ax
+    mov     gs, ax
+    mov     ss, ax
+    ret
+
+global idt_load
+idt_load:
+    lidt    [rcx]
+    ret
+
+global ltr
+ltr:
+    mov     eax, ecx
+    ltr     ax
+    ret
+
+; ---------------------------------------------------------------------------
+; Memory / string routines (Microsoft x64 ABI)
+; ---------------------------------------------------------------------------
+; MSVC x64 ABI: rdi and rsi are non-volatile, so the string helpers that
+; use them must save and restore them across the rep instructions.
+global memcpy
+memcpy:
+    push    rdi
+    push    rsi
+    mov     rax, rcx
+    mov     rdi, rcx
+    mov     rsi, rdx
+    mov     rcx, r8
+    rep movsb
+    pop     rsi
+    pop     rdi
+    ret
+
+global memset
+memset:
+    push    rdi
+    mov     r10, rcx
+    mov     rdi, rcx
+    mov     rcx, r8
+    mov     al, dl
+    rep stosb
+    mov     rax, r10
+    pop     rdi
+    ret
+
+global memset32
+memset32:
+    push    rdi
+    mov     r10, rcx
+    mov     rdi, rcx
+    mov     eax, edx
+    mov     rcx, r8
+    rep stosd
+    mov     rax, r10
+    pop     rdi
+    ret
+
+global memmove
+memmove:
+    push    rdi
+    push    rsi
+    mov     rax, rcx
+    cmp     rcx, rdx
+    je      .done
+    jb      .forward
+    mov     r9, rcx
+    sub     r9, rdx
+    cmp     r9, r8
+    jae     .forward
+    ; backwards copy
+    lea     rdi, [rcx + r8 - 1]
+    lea     rsi, [rdx + r8 - 1]
+    mov     rcx, r8
+    std
+    rep movsb
+    cld
+    jmp     .done
+.forward:
+    mov     rdi, rcx
+    mov     rsi, rdx
+    mov     rcx, r8
+    rep movsb
+.done:
+    pop     rsi
+    pop     rdi
+    ret
+
+global strlen
+strlen:
+    mov     rax, rcx
+.next:
+    cmp     byte [rax], 0
+    je      .done
+    inc     rax
+    jmp     .next
+.done:
+    sub     rax, rcx
+    ret
+
+global memcmp
+memcmp:
+.loop:
+    test    r8, r8
+    je      .equal
+    mov     al, [rcx]
+    mov     dl, [rdx]
+    cmp     al, dl
+    jne     .diff
+    inc     rcx
+    inc     rdx
+    dec     r8
+    jmp     .loop
+.diff:
+    movzx   eax, al
+    movzx   edx, dl
+    sub     eax, edx
+    ret
+.equal:
+    xor     eax, eax
+    ret
+
+global strcmp
+strcmp:
+.loop:
+    mov     al, [rcx]
+    mov     dl, [rdx]
+    cmp     al, dl
+    jne     .diff
+    test    al, al
+    je      .equal
+    inc     rcx
+    inc     rdx
+    jmp     .loop
+.diff:
+    movzx   eax, al
+    movzx   edx, dl
+    sub     eax, edx
+    ret
+.equal:
+    xor     eax, eax
+    ret
+
+global strncmp
+strncmp:
+    test    r8, r8
+    je      .equal
+.loop:
+    mov     al, [rcx]
+    mov     r9b, [rdx]
+    cmp     al, r9b
+    jne     .diff
+    test    al, al
+    je      .equal
+    inc     rcx
+    inc     rdx
+    dec     r8
+    jne     .loop
+.equal:
+    xor     eax, eax
+    ret
+.diff:
+    movzx   eax, al
+    movzx   r9d, r9b
+    sub     eax, r9d
+    ret
+
+global strcpy
+strcpy:
+    mov     rax, rcx
+.loop:
+    mov     dl, [rdx]
+    mov     [rcx], dl
+    inc     rcx
+    inc     rdx
+    test    dl, dl
+    jne     .loop
+    ret
+
+global strncpy
+strncpy:
+    mov     rax, rcx
+.loop:
+    test    r8, r8
+    je      .done
+    mov     dl, [rdx]
+    mov     [rcx], dl
+    inc     rcx
+    inc     rdx
+    dec     r8
+    test    dl, dl
+    jne     .loop
+.pad:
+    test    r8, r8
+    je      .done
+    mov     byte [rcx], 0
+    inc     rcx
+    dec     r8
+    jmp     .pad
+.done:
+    ret
+
+; ---------------------------------------------------------------------------
+; setjmp / longjmp for PE programs
+; ---------------------------------------------------------------------------
+; Buffer layout (10 x 8 bytes):
+;   0 rbx, 8 rbp, 16 rdi, 24 rsi, 32 r12, 40 r13, 48 r14, 56 r15,
+;   64 rsp, 72 rip
+global pe_setjmp
+pe_setjmp:
+    mov     [rcx + 0], rbx
+    mov     [rcx + 8], rbp
+    mov     [rcx + 16], rdi
+    mov     [rcx + 24], rsi
+    mov     [rcx + 32], r12
+    mov     [rcx + 40], r13
+    mov     [rcx + 48], r14
+    mov     [rcx + 56], r15
+    lea     rax, [rsp + 8]          ; rsp after this function returns
+    mov     [rcx + 64], rax
+    mov     rax, [rsp]              ; return address
+    mov     [rcx + 72], rax
+    xor     eax, eax
+    ret
+
+global pe_longjmp
+pe_longjmp:
+    mov     rbx, [rcx + 0]
+    mov     rbp, [rcx + 8]
+    mov     rdi, [rcx + 16]
+    mov     rsi, [rcx + 24]
+    mov     r12, [rcx + 32]
+    mov     r13, [rcx + 40]
+    mov     r14, [rcx + 48]
+    mov     r15, [rcx + 56]
+    mov     rsp, [rcx + 64]
+    mov     eax, edx
+    jmp     qword [rcx + 72]
