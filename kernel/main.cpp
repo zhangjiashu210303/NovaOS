@@ -847,7 +847,15 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
         if (logicalH > 1600)
             logicalH = 1600;
     }
-    void* back = kmalloc_aligned((usize)logicalW * logicalH * 4, 4096);
+    // A native driver that owns its scanout memory (virtio-gpu attaches this
+    // exact block as the 2D resource backing store) can draw straight into it
+    // -- otherwise every present copies 8 MiB from a separate backbuffer.
+    void* back = nullptr;
+    bool nativeActive = (gpuMode.fb_phys == fbPhys && fbPhys != 0);
+    if (nativeActive && gpuMode.surface && logicalW == width && logicalH == height)
+        back = gpuMode.surface;
+    else
+        back = kmalloc_aligned((usize)logicalW * logicalH * 4, 4096);
     if (!back || !GpuInit(fbPhys, width, height, pitch, pixfmt, back, logicalW, logicalH)) {
         serial_printf("Kernel: GPU init failed\n");
         cpu_halt();

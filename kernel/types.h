@@ -61,6 +61,7 @@ extern "C" {
     void idt_load(void* descriptor);
     void ltr(u16 selector);
 
+    void cpu_idle();
     u64 irq_save();
     void irq_restore(u64 flags);
     u64 get_rsp();

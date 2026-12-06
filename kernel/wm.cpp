@@ -27,6 +27,7 @@ static int  g_snapTarget = 0;                // 0 none, 1 left, 2 right, 3 max
 
 struct AppSurface {
     bool used;
+    bool dirty;                 // app called nova_win_present(); needs one redraw
     int  win;
     int  w, h;
     u32* pixels;
@@ -690,7 +691,21 @@ u32* WmAppSurface(int index, int* w, int* h)
 
 void WmAppDirty(int index)
 {
-    (void)index;                            // repaint is driven by the shell tick
+    AppSurface* s = surface_for_win(index);
+    if (s) s->dirty = true;
+}
+
+// True when any app surface has unpublished pixels, and clears the flags.
+// Lets the shell avoid full repaints on every tick while an app is frontmost.
+bool WmAppsConsumeDirty()
+{
+    bool any = false;
+    for (int i = 0; i < WM_MAX_WINDOWS; ++i)
+        if (g_surfaces[i].used && g_surfaces[i].dirty) {
+            g_surfaces[i].dirty = false;
+            any = true;
+        }
+    return any;
 }
 
 void WmAppClose(int index)

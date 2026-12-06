@@ -81,6 +81,18 @@ context_switch:
     pop     rbp
     ret
 
+; Wait for the next interrupt instead of busy-polling.  STI makes the very
+; next HLT wake on any enabled IRQ (timer, keyboard, mouse); an IRQ already
+; pending at STI is delivered before HLT sleeps, so there is no lost-wakeup
+; window.  This is the single biggest responsiveness fix on emulated targets:
+; spinning through the shell loop performs port I/O on every iteration, which
+; traps out of the TCG translation block and saturates the host CPU.
+global cpu_idle
+cpu_idle:
+    sti
+    hlt
+    ret
+
 global irq_save
 irq_save:
     pushfq

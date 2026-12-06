@@ -1505,8 +1505,8 @@ void ShellRun()
         // small cursor rectangles, which keeps low-resolution panels fast.
         u64 now = TimerTicks();
         int front = WmFront();
-        bool animated = (front >= 0 && (WmAt(front)->kind == WM_3D ||
-                                        WmAt(front)->kind == WM_APP)) ||
+        bool animated = (front >= 0 && WmAt(front)->kind == WM_3D) ||
+                        WmAppsConsumeDirty() ||
                         StartMenuIsOpen() || WmSnapTarget() != 0 ||
                         g_btnAnimating || uiAnyAnimating();
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
@@ -1523,6 +1523,11 @@ void ShellRun()
             if (oldX >= 0)
                 GpuPresentRect(oldX - 1, oldY - 1, CURSOR_CW + 2, CURSOR_CH + 2);
             GpuPresentRect(g_mx - 1, g_my - 1, CURSOR_CW + 2, CURSOR_CH + 2);
+        } else {
+            // Nothing changed: sleep until the timer / keyboard / mouse IRQ
+            // wakes us.  Polling the PS/2 ports at full speed traps out of the
+            // TCG block on every read and starves the guest timer.
+            cpu_idle();
         }
         thread_yield();
     }

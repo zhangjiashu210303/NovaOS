@@ -62,6 +62,9 @@ void WmDrawWallpaper(int w, int h);
 int  WmAppCreate(const char* title, int x, int y, int w, int h);
 u32* WmAppSurface(int index, int* w, int* h);
 void WmAppDirty(int index);
+// True when an app has unpublished pixels; clears the flags.  The shell uses
+// it so an idle app window does not force a full repaint on every loop pass.
+bool WmAppsConsumeDirty();
 void WmAppClose(int index);
 
 // --- Interactive application callbacks -----------------------------------

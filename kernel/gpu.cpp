@@ -12,6 +12,11 @@ static u16 g_xmap[8192];
 static int g_clip_x = 0, g_clip_y = 0, g_clip_w = 0, g_clip_h = 0;
 static bool g_clip_on = false;
 static bool g_smallFont = false;
+// Native drivers may hand us a framebuffer that is already the drawing
+// surface (virtio-gpu attaches guest RAM as the resource backing store).  In
+// that case the 8 MiB backbuffer -> framebuffer memcpy on every present is
+// pure waste: the device reads the same pixels we draw into.
+static bool g_directFramebuffer = false;
 
 void GpuSetSmallFont(bool on) { g_smallFont = on; }
 bool GpuSmallFont() { return g_smallFont; }
@@ -36,6 +41,7 @@ bool GpuInit(u64 fb_phys, u32 width, u32 height, u32 pitch, u32 format, void* ba
     g_info.bgr = (format == 1); // EFI_PIXEL_BLUE_GREEN_RED_RESERVED_8BIT
     g_info.back = (u32*)backbuffer;
     g_fb = (u32*)(usize)fb_phys;
+    g_directFramebuffer = (g_info.back == g_fb);
     g_stride = virtualWidth;
     GpuResetClip();
     return true;
@@ -48,13 +54,20 @@ u32 GpuColor(u8 r, u8 g, u8 b)
     return ((u32)b << 16) | ((u32)g << 8) | r;
 }
 
+// Exact rounded division by 255 without the CPU's slow integer divide.
+static inline u32 div255(u32 v)
+{
+    return ((v + 128u) * 257u) >> 16;
+}
+
 u32 GpuBlend(u32 dst, u32 src, u8 alpha)
 {
     u32 dr = (dst >> 16) & 0xFF, dg = (dst >> 8) & 0xFF, db = dst & 0xFF;
     u32 sr = (src >> 16) & 0xFF, sg = (src >> 8) & 0xFF, sb = src & 0xFF;
-    u32 r = (sr * alpha + dr * (255 - alpha)) / 255;
-    u32 g = (sg * alpha + dg * (255 - alpha)) / 255;
-    u32 b = (sb * alpha + db * (255 - alpha)) / 255;
+    u32 ia = 255u - alpha;
+    u32 r = div255(sr * alpha + dr * ia);
+    u32 g = div255(sg * alpha + dg * ia);
+    u32 b = div255(sb * alpha + db * ia);
     return (r << 16) | (g << 8) | b;
 }
 
@@ -131,8 +144,9 @@ void GpuPopTarget()
 void GpuPresent()
 {
     if (g_nativeW == g_info.width && g_nativeH == g_info.height) {
-        memcpy((void*)(usize)g_info.fb_phys, g_info.back,
-               (usize)g_nativePitch * g_nativeH);
+        if (!g_directFramebuffer)
+            memcpy((void*)(usize)g_info.fb_phys, g_info.back,
+                   (usize)g_nativePitch * g_nativeH);
         GpuDriverPresentFrame();
         return;
     }
@@ -202,12 +216,14 @@ void GpuPresentRect(int x, int y, int w, int h)
     int y2 = y + h; if (y2 > (int)g_info.height) y2 = (int)g_info.height;
     if (x2 <= x1 || y2 <= y1)
         return;
-    u8* dst = (u8*)(usize)g_info.fb_phys;
-    const u32* src = g_info.back;
-    usize rowBytes = (usize)(x2 - x1) * 4;
-    for (int yy = y1; yy < y2; ++yy)
-        memcpy(dst + (usize)yy * g_nativePitch + (usize)x1 * 4,
-               src + (usize)yy * g_stride + x1, rowBytes);
+    if (!g_directFramebuffer) {
+        u8* dst = (u8*)(usize)g_info.fb_phys;
+        const u32* src = g_info.back;
+        usize rowBytes = (usize)(x2 - x1) * 4;
+        for (int yy = y1; yy < y2; ++yy)
+            memcpy(dst + (usize)yy * g_nativePitch + (usize)x1 * 4,
+                   src + (usize)yy * g_stride + x1, rowBytes);
+    }
     GpuDriverPresentFrameRect(x1, y1, x2 - x1, y2 - y1);
 }
 
@@ -429,12 +445,38 @@ static bool round_contains(int px, int py, int x, int y, int w, int h, int r)
     if (r <= 0) return true;
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
+    // The overwhelming majority of pixels are far from all four corners.
+    if (px >= x + r && px < x + w - r &&
+        py >= y + r && py < y + h - r)
+        return true;
     int cx, cy;
     if (px < x + r) cx = x + r; else if (px >= x + w - r) cx = x + w - r - 1; else cx = px;
     if (py < y + r) cy = y + r; else if (py >= y + h - r) cy = y + h - r - 1; else cy = py;
     if (cx == px && cy == py) return true; // interior
     int dx = px - cx, dy = py - cy;
     return (dx * dx + dy * dy) <= r * r;
+}
+
+// Per-row horizontal extent of a rounded rect.  Scanning spans instead of
+// testing every pixel turns the O(w*h) corner math into O(h+radius) -- the
+// dominant cost of drawing glass windows on a software framebuffer.
+static void round_row_span(int yy, int x, int y, int w, int h, int r,
+                           int* outL, int* outR)
+{
+    *outL = x;
+    *outR = x + w;
+    if (r <= 0) return;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    int dy = 0;
+    if (yy < y + r) dy = y + r - yy;
+    else if (yy >= y + h - r) dy = yy - (y + h - r - 1);
+    if (dy <= 0) return;
+    // Largest dx with dx*dx + dy*dy <= r*r, searched from the corner inward.
+    int dx = 0;
+    while (dx < r && (dx + 1) * (dx + 1) + dy * dy <= r * r) ++dx;
+    *outL = x + r - dx;
+    *outR = x + w - r + dx;
 }
 
 void GpuFillRoundRectAlpha(int x, int y, int w, int h, int radius, u32 color, u8 alpha)
@@ -446,10 +488,13 @@ void GpuFillRoundRectAlpha(int x, int y, int w, int h, int radius, u32 color, u8
     if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
     if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
     for (int yy = y1; yy < y2; ++yy) {
+        int L, R;
+        round_row_span(yy, x, y, w, h, radius, &L, &R);
+        if (L < x1) L = x1;
+        if (R > x2) R = x2;
         u32* row = g_info.back + (usize)yy * g_stride;
-        for (int xx = x1; xx < x2; ++xx)
-            if (round_contains(xx, yy, x, y, w, h, radius))
-                row[xx] = GpuBlend(row[xx], color, alpha);
+        for (int xx = L; xx < R; ++xx)
+            row[xx] = GpuBlend(row[xx], color, alpha);
     }
 }
 
@@ -464,13 +509,21 @@ void GpuDrawRoundRectAlpha(int x, int y, int w, int h, int radius, u32 color, u8
     if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
     int ir = radius > thickness ? radius - thickness : 0;
     for (int yy = y1; yy < y2; ++yy) {
+        int L, R;
+        round_row_span(yy, x, y, w, h, radius, &L, &R);
+        int iL, iR;
+        round_row_span(yy, x + thickness, y + thickness,
+                       w - 2 * thickness, h - 2 * thickness, ir, &iL, &iR);
         u32* row = g_info.back + (usize)yy * g_stride;
-        for (int xx = x1; xx < x2; ++xx) {
-            bool outer = round_contains(xx, yy, x, y, w, h, radius);
-            bool inner = round_contains(xx, yy, x + thickness, y + thickness,
-                                        w - 2 * thickness, h - 2 * thickness, ir);
-            if (outer && !inner)
-                row[xx] = GpuBlend(row[xx], color, alpha);
+        // Left edge segment [L, iL), right edge segment [iR, R).
+        for (int xx = L; xx < iL && xx < x2; ++xx)
+            if (xx >= x1) row[xx] = GpuBlend(row[xx], color, alpha);
+        for (int xx = iR; xx < R && xx < x2; ++xx)
+            if (xx >= x1) row[xx] = GpuBlend(row[xx], color, alpha);
+        // Top/bottom horizontal segments where the inner span is empty.
+        if (iL >= iR) {
+            for (int xx = L; xx < R && xx < x2; ++xx)
+                if (xx >= x1) row[xx] = GpuBlend(row[xx], color, alpha);
         }
     }
 }
