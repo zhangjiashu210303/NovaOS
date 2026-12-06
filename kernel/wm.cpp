@@ -3,6 +3,7 @@
 #include "heap.h"
 #include "serial.h"
 #include "glass.h"
+#include "ui.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS window manager.
@@ -48,7 +49,7 @@ static int g_dragStartX = 0, g_dragStartY = 0;
 static int g_origX = 0, g_origY = 0, g_origW = 0, g_origH = 0;
 static int g_edges = 0;                     // 1 left, 2 right, 4 top, 8 bottom
 
-int WmTaskbarHeight() { return g_screenW < 1440 ? 44 : 56; }
+int WmTaskbarHeight() { return g_screenW < 1440 ? 62 : 84; }
 int WmTitleHeight()   { return g_screenW < 1440 ? 32 : 44; }
 
 static bool usable(const WmWindow& w) { return w.used && !w.minimized; }
@@ -530,25 +531,28 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
                 continue;
             WmWindow& w = g_windows[i];
             int th = WmTitleHeight();
-            int radius = g_screenW < 1440 ? 8 : 12;
-            u32 shadow = GpuColor(0, 0, 0);
+            int radius = g_screenW < 1440 ? 14 : 20;
+            const UiTheme& t = uiTheme();
+            bool focused = (WmFront() == i);
 
-            // Frosted window shell: shadow, then a translucent glass body that
-            // blurs the desktop beneath, a low-contrast hairline and a top
-            // specular edge.  Content is painted on top and stays fully opaque.
-            GpuFillRoundRect(w.x + 6, w.y + 8, w.w, w.h, radius, shadow);
+            // Frosted window shell: a soft layered drop shadow (no hard black
+            // slab), then a light glass body that actually lets the wallpaper
+            // read through, a bright hairline and a specular top edge.
+            GpuFillRoundRectAlpha(w.x + 3, w.y + 8, w.w, w.h, radius,
+                                  GpuColor(0, 0, 0), focused ? (u8)96 : (u8)64);
             GpuGlassPanel(w.x, w.y, w.w, w.h, radius,
-                          GpuColor(24, 27, 33), 200, 18,
-                          GpuColor(180, 198, 220), 54,
-                          GpuColor(255, 255, 255), 40);
+                          t.window, focused ? (u8)208 : (u8)196, 0,
+                          t.hairlineBright, focused ? (u8)96 : (u8)52,
+                          GpuColor(255, 255, 255), focused ? (u8)66 : (u8)0);
 
-            // Title bar glass, clipped to the rounded top strip.
-            GpuSetClip(w.x, w.y, w.w, th);
+            // Title strip: a light wash over the glass (not a separate grey bar)
+            // so the whole shell reads as one pane of frosted material.
+            GpuSetClip(w.x, w.y, w.w, th + radius);
             GpuFillRoundRectAlpha(w.x, w.y, w.w, w.h, radius,
-                                  GpuColor(38, 42, 50), 150);
+                                  GpuColor(255, 255, 255), focused ? (u8)26 : (u8)14);
             GpuResetClip();
-            GpuFillRect(w.x + 2, w.y + th - 2, w.w - 4, 1,
-                        GpuColor(96, 106, 122));
+            GpuFillRectAlpha(w.x + 1, w.y + th, w.w - 2, 1,
+                             GpuColor(255, 255, 255), focused ? (u8)46 : (u8)26);
 
             // Content is clipped inset from the rounded corners.
             int inset = radius - 2;
@@ -577,21 +581,30 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
             // Title glyph + text.
             int glyphSize = th - 12;
             int gx = w.x + radius + 2;
-            WmTitleGlyph(w.kind, gx, w.y + 6, glyphSize, GpuColor(150, 190, 225));
-            int tx = gx + glyphSize + 6;
+            WmTitleGlyph(w.kind, gx, w.y + 6, glyphSize,
+                         focused ? t.accent : t.textMuted);
+            int tx = gx + glyphSize + 8;
             int ty = w.y + (th - GpuTextHeight()) / 2;
-            GpuDrawText(w.title, tx, ty, GpuColor(226, 230, 236));
+            GpuDrawText(w.title, tx, ty, focused ? t.text : t.textDim);
 
-            // Thin glyph buttons on the right, like the reference bar.
+            // Window controls: animated glass hover, red for close.
             int bw = button_width(), gap = button_gap();
             for (int b = 0; b < 3; ++b) {
                 int bx = w.x + w.w - (3 - b) * bw - (2 - b) * gap;
                 bool hover = mx >= bx && mx < bx + bw && my >= w.y && my < w.y + th;
-                if (hover)
-                    GpuFillRoundRectAlpha(bx + 1, w.y + 3, bw - 2, th - 6, 6,
-                                          b == 2 ? GpuColor(214, 62, 72) : GpuColor(92, 98, 110),
-                                          b == 2 ? 210 : 170);
-                u32 fg = GpuColor(232, 234, 238);
+                int bid = 0x7000 + i * 4 + b;
+                float k = uiAnim(bid, hover ? 1.0f : 0.0f);
+                if (k > 0.02f) {
+                    // macOS-style traffic light: amber / green / red on hover.
+                    u32 hc = (b == 0) ? GpuColor(230, 172, 64)
+                             : (b == 1) ? GpuColor(84, 196, 108)
+                                        : GpuColor(224, 74, 84);
+                    int rr = (th - 12) / 2;
+                    GpuFillRoundRectAlpha(bx + bw / 2 - rr, w.y + th / 2 - rr,
+                                          rr * 2, rr * 2, rr, hc,
+                                          (u8)((int)(k * 235)));
+                }
+                u32 fg = (b == 2 && hover) ? GpuColor(255, 255, 255) : t.text;
                 if (b == 0) glyph_min(bx, w.y, bw, fg);
                 else if (b == 1) {
                     if (w.maximized) glyph_restore(bx, w.y, bw, fg);

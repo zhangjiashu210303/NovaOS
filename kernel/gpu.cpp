@@ -565,18 +565,32 @@ static u32 utf8_decode(const char* s, int* len)
     return '?';
 }
 
+// CJK glyphs are rasterised at their native 16x16 size from KaiTi, so Chinese
+// keeps its square, full-width proportions and is never stretched.  The large
+// face simply draws them at an even 2x2, which stays square.
 static void draw_cjk(u32 cp, int x, int y, u32 color, int scale)
 {
     int i = CjkFind(cp);
     if (i < 0) { GpuDrawChar('?', x, y, color, scale); return; }
     const u16* rows = g_cjkFont[i].rows;
-    int sx = scale, sy = g_smallFont ? scale : scale * 2;
+    int s = g_smallFont ? scale : scale * 2;   // even scale on both axes
+    if (s == 1) {
+        for (int row = 0; row < 16; ++row) {
+            u16 bits = rows[row];
+            if (!bits) continue;
+            int py = y + row;
+            for (int col = 0; col < 16; ++col)
+                if (bits & (1u << (15 - col)))
+                    GpuPixel(x + col, py, color);
+        }
+        return;
+    }
     for (int row = 0; row < 16; ++row) {
         u16 bits = rows[row];
         if (!bits) continue;
         for (int col = 0; col < 16; ++col)
-            if (bits & (1 << (15 - col)))
-                GpuFillRect(x + col * sx, y + row * sy, sx, sy, color);
+            if (bits & (1u << (15 - col)))
+                GpuFillRect(x + col * s, y + row * s, s, s, color);
     }
 }
 
@@ -600,7 +614,7 @@ void GpuDrawText(const char* text, int x, int y, u32 color, int scale)
         if (cp == '\t') { cx += 4 * cw; text += len; continue; }
         if (cp >= 0x80) {
             draw_cjk(cp, cx, y, color, scale);
-            cx += 16 * scale;
+            cx += (g_smallFont ? 16 : 32) * scale;
         } else {
             GpuDrawChar((char)cp, cx, y, color, scale);
             cx += cw;
@@ -628,7 +642,7 @@ int GpuTextWidth(const char* text, int scale)
             if (w > maxw) maxw = w;
             w = 0;
         } else if (cp != '\r') {
-            w += cp >= 0x80 ? 16 * scale : cw;
+            w += cp >= 0x80 ? (g_smallFont ? 16 : 32) * scale : cw;
         }
         text += len;
     }

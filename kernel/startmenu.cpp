@@ -8,6 +8,7 @@
 #include "sysmem.h"
 #include "shell.h"
 #include "glass.h"
+#include "ui.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS Start menu — a centred, rounded panel above the taskbar with a
@@ -32,13 +33,13 @@ struct Pin {
 };
 static const Pin k_pins[] = {
     { "终端",       ICON_TERMINAL,  WM_TERMINAL, 0, nullptr },
-    { "文件资源管理器", ICON_FOLDER, WM_FILES,  0, nullptr },
+    { "文件",       ICON_FOLDER, WM_FILES,  0, nullptr },
     { "NovaOffice", ICON_DOCUMENTS, -1, 3, "OFFICE.EXE" },
     { "NovaPaint",  ICON_PICTURES,  -1, 3, "PAINT.EXE"  },
     { "设置",       ICON_SETTINGS,  WM_SETTINGS, 0, nullptr },
     { "浏览器",     ICON_BROWSER,   WM_BROWSER, 0, nullptr },
     { "Wi-Fi",      ICON_WIFI,      WM_WIFI,    0, nullptr },
-    { "系统监视器", ICON_COMPUTER,  WM_SYSTEM,  0, nullptr },
+    { "监视器",     ICON_COMPUTER,  WM_SYSTEM,  0, nullptr },
     { "3D 渲染",    ICON_GRID,      WM_3D,      0, nullptr },
     { "图片",       ICON_PICTURES,  WM_FILES,   0, nullptr },
     { "文档",       ICON_DOCUMENTS, WM_FILES,   0, nullptr },
@@ -141,8 +142,12 @@ void StartMenuDraw(int mx, int my, int barH)
 
     // Deep frosted-glass panel: soft shadow, then a deep translucent fill over
     // the blurred desktop, a low-contrast hairline and a top specular sheen.
-    GpuFillRoundRect(g_px + 6, g_py + 8, g_pw, g_ph, 14, GpuColor(0, 0, 0));
-    glassDraw(g_px, g_py, g_pw, g_ph, glassDeep(14));
+    GpuFillRoundRectAlpha(g_px + 3, g_py + 8, g_pw, g_ph, 28, GpuColor(0, 0, 0), 70);
+    GpuFillRoundRectAlpha(g_px + 1, g_py + 12, g_pw, g_ph, 26, GpuColor(0, 0, 0), 40);
+    GpuGlassPanel(g_px, g_py, g_pw, g_ph, 24,
+                  GpuColor(20, 22, 28), 176, 44,
+                  GpuColor(190, 206, 228), 84,
+                  GpuColor(255, 255, 255), 60);
 
     int pad = 22;
     int cx = g_px + pad, cw = g_pw - 2 * pad;
@@ -170,10 +175,10 @@ void StartMenuDraw(int mx, int my, int barH)
     yy += fh + 14;
 
     // App grid: 6 columns on wide screens, 4 on narrow.
-    int cols = g_pw < 560 ? 4 : 6;
+    int cols = g_pw < 560 ? 4 : 5;
     int cellW = cw / cols;
-    int cellH = g_pw < 560 ? 68 : 76;
-    int iconSize = g_pw < 560 ? 32 : 38;
+    int cellH = g_pw < 560 ? 70 : 78;
+    int iconSize = g_pw < 560 ? 32 : 40;
     int shown = 0, drawn = 0;
     for (int i = 0; i < k_pinCount; ++i) {
         if (!query_match(k_pins[i].label)) continue;
@@ -188,7 +193,7 @@ void StartMenuDraw(int mx, int my, int barH)
                           GpuColor(255, 255, 255), 40);
         IconDraw(k_pins[i].icon, ax + (cellW - iconSize) / 2, ay + 6, iconSize);
         char label[32];
-        fit_label(k_pins[i].label, label, sizeof(label), cellW - 16);
+        fit_label(k_pins[i].label, label, sizeof(label), cellW - 12);
         int tw = GpuTextWidth(label);
         int tx = ax + (cellW - tw) / 2;
         if (tx < ax + 2) tx = ax + 2;
@@ -203,7 +208,7 @@ void StartMenuDraw(int mx, int my, int barH)
     // Recommended strip (only when not searching).
     if (!g_query[0]) {
         int ry = g_py + g_ph - 132;
-        GpuFillRect(cx, ry - 12, cw, 1, GpuColor(120, 132, 150));
+        GpuFillRectAlpha(cx, ry - 12, cw, 1, GpuColor(255, 255, 255), 40);
         GpuDrawText("推荐的文件", cx, ry, GpuColor(210, 218, 226));
         ry += fh + 12;
         int recs = BootFsCount() < 3 ? BootFsCount() : 3;

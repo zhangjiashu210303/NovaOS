@@ -33,7 +33,7 @@ $asms = @('entry.asm','lowlevel.asm','isr.asm','wallpaper.asm')
 $srcs = @('main.cpp','serial.cpp','format.cpp','gdt.cpp','idt.cpp','paging.cpp','heap.cpp',
           'gpu.cpp','gpu_drv.cpp','bootfs.cpp','fs.cpp','ata.cpp','ntfs.cpp','audio.cpp',
           'keyboard.cpp','mouse.cpp','power.cpp','gfx3d.cpp','tasking.cpp','shell.cpp',
-          'wm.cpp','wifi.cpp','icons.cpp','files.cpp','settings.cpp','startmenu.cpp','d2d1.cpp','drv.cpp','html.cpp','net.cpp','pe.cpp','win32.cpp','ramfs.cpp')
+          'wm.cpp','wifi.cpp','icons.cpp','files.cpp','settings.cpp','startmenu.cpp','d2d1.cpp','drv.cpp','html.cpp','net.cpp','pe.cpp','win32.cpp','ramfs.cpp','ui.cpp')
 
 Write-Host '[1/3] assembling'
 foreach ($f in $asms) {

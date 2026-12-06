@@ -26,6 +26,7 @@
 #include "ramfs.h"
 #include "d2d1.h"
 #include "glass.h"
+#include "ui.h"
 #include "html.h"
 #include "browser_page.h"
 #include "net.h"
@@ -680,6 +681,8 @@ void ShellInit()
     g_inputLen = 0;
     g_lastDraw = 0;
     g_commandCount = 0;
+    // Install the default dark glass palette; Settings can swap to light.
+    uiUseDarkPalette(GpuColor(60, 150, 235));
     RamFsInit();
     // Seed a couple of starter documents so the file manager has writable
     // content to open on first boot.
@@ -715,7 +718,9 @@ static void layout_init()
     g_lw = (int)GpuWidth();
     g_lh = (int)GpuHeight();
     g_compact = (g_lw < 1440);
-    GpuSetSmallFont(g_compact);
+    // Always use the crisp 8x16 bitmap face: Chinese then renders at its
+    // native 16px width (square, never stretched) and the UI stays dense.
+    GpuSetSmallFont(true);
     g_fontH = GpuTextHeight(1);
     g_fontW = GpuTextWidth("M", 1);
     g_pad = g_compact ? 10 : 20;
@@ -740,8 +745,8 @@ static void draw_terminal(int x, int y, int w, int h)
     }
     int promptY = y + h - inputH - g_pad / 2;
     if (promptY < textY) promptY = textY;
-    GpuFillRoundRect(textX - 8, promptY - 4, w - 2 * g_pad, inputH,
-                     g_compact ? 5 : 8, GpuColor(10, 26, 38));
+    GpuFillRoundRectAlpha(textX - 8, promptY - 4, w - 2 * g_pad, inputH,
+                          g_compact ? 8 : 12, GpuColor(10, 26, 38), 200);
     GpuDrawText("nova>", textX, promptY, GpuColor(100, 240, 190));
     char input[132];
     usize n = 0;
@@ -986,41 +991,67 @@ struct TaskButton {
 // Capsule navigation: each button eases between its icon-only width and an
 // expanded width that reveals its label.  g_btnAnim[] is 0..256; only the draw
 // path advances it, so click hit-testing always sees a stable, consistent rect.
-#define TB_MAX 10
+#define TB_MAX 12
 static int  g_btnAnim[TB_MAX] = { 0 };
 static bool g_btnAnimating = false;
 static const char* k_btnLabels[TB_MAX] = {
     "开始", "搜索", "终端", "文件", "设置", "浏览器", "Wi-Fi", "监视器", "3D", "电源"
 };
 
+// Shared dock geometry.  Layout, drawing and hit-testing all read this so a
+// click always lands on the glyph the user sees.
+struct DockGeom {
+    int barH, pillY, pillH, padX, tile, gap, sep;
+    int x0, x1;                       // dock pill left / right edges
+};
+static DockGeom g_dock = { 0 };
+
+// Grouping drives the 1px separators: launcher+tray-ish actions | apps | power.
+static int dock_group(int i) { return i <= 1 ? 0 : (i <= 8 ? 1 : 2); }
+
 static int taskbar_buttons(TaskButton* buttons)
 {
     int barH = WmTaskbarHeight();
-    int size = g_compact ? 34 : 44;
-    int gap = g_compact ? 6 : 10;
-    int y = g_lh - barH + (barH - size) / 2;
+    // Lume proportions: tiles nearly fill the pill, gaps are tight.
+    int tile = g_compact ? 38 : 50;
+    int gap  = g_compact ? 4  : 6;
+    int sep  = g_compact ? 13 : 17;
+    int padX = g_compact ? 9  : 12;
+    int padY = g_compact ? 6  : 9;
+    int pillH = tile + padY * 2;
+    int pillY = g_lh - barH + (barH - pillH) / 2;
+
     // kind codes: 100 = search, 101 = power, 200 = start menu
     static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_SETTINGS,
                                  WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_3D, 101 };
     static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "SETTINGS",
                                   "WEB", "WIFI", "SYSTEM", "3D", "PWR" };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
-    // Expanded buttons grow to reveal their label; neighbours shift smoothly.
-    int extra = g_compact ? 26 : 46;
-    int totalW = count * size + (count - 1) * gap + (g_compact ? 16 : 24);
-    for (int i = 0; i < count; ++i)
-        totalW += (extra * g_btnAnim[i]) / 256;
-    int x = (g_lw - totalW) / 2;
+
+    int inner = 0;
     for (int i = 0; i < count; ++i) {
-        int w = size + (extra * g_btnAnim[i]) / 256;
-        buttons[i] = { x, y, w, size, kinds[i], tips[i] };
-        x += w + gap;
+        inner += tile;
+        if (i) inner += gap;
+        if (i && dock_group(i) != dock_group(i - 1)) inner += sep;
     }
+    int x = (g_lw - (inner + padX * 2)) / 2 + padX;
+    int y = pillY + padY;
+    int left = x;
+    for (int i = 0; i < count; ++i) {
+        if (i && dock_group(i) != dock_group(i - 1)) x += sep;
+        buttons[i] = { x, y, tile, tile, kinds[i], tips[i] };
+        x += tile + gap;
+    }
+    int right = x - gap;
+
+    g_dock.barH = barH; g_dock.pillY = pillY; g_dock.pillH = pillH;
+    g_dock.padX = padX; g_dock.tile = tile; g_dock.gap = gap; g_dock.sep = sep;
+    g_dock.x0 = left - padX;
+    g_dock.x1 = right + padX;
     return count;
 }
 
-// Ease animation state toward hovered/active targets.  Natural ease-out:
-// each frame closes a fixed fraction of the remaining distance.
+// Ease hover animation state only (no width expansion — Lume keeps fixed tiles).
 static void update_taskbar_anim(int mx, int my)
 {
     TaskButton buttons[TB_MAX];
@@ -1029,74 +1060,42 @@ static void update_taskbar_anim(int mx, int my)
     for (int i = 0; i < nb; ++i) {
         const TaskButton& b = buttons[i];
         bool hover = mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h;
-        bool active = b.kind < 100 && WmIndexByKind(b.kind) >= 0 &&
-                      !WmAt(WmIndexByKind(b.kind))->minimized;
-        int target = (hover || active) ? 256 : 0;
+        int target = hover ? 256 : 0;
         int& a = g_btnAnim[i];
-        if (a < target)      a = a + (target - a) / 5 + 1;
-        else if (a > target) a = a - (a - target) / 5 - 1;
+        if (a < target)      a = a + (target - a) / 4 + 1;
+        else if (a > target) a = a - (a - target) / 4 - 1;
         if (a < 0) a = 0;
         if (a > 256) a = 256;
         if (a != target) g_btnAnimating = true;
     }
 }
 
-static void task_icon(int kind, int x, int y, int size, u32 color)
+// App artwork for a dock tile.  The generated icon set already carries the
+// app's own colour (blue folder, blue globe, white console…) which is exactly
+// the Lume look: coloured glyph on a dark glass chip.
+static void task_icon(int kind, int x, int y, int size)
 {
-    int cx = x + size / 2, cy = y + size / 2;
-    int r = size / 4;
-    if (kind == 200) {                   // Windows-style four-pane start glyph
-        int s = size / 9, m = size / 11;
-        u32 blue = GpuColor(90, 175, 240);
-        GpuFillRect(cx - m - s, cy - m - s, s, s, blue);
-        GpuFillRect(cx + m, cy - m - s, s, s, blue);
-        GpuFillRect(cx - m - s, cy + m, s, s, blue);
-        GpuFillRect(cx + m, cy + m, s, s, blue);
-    } else if (kind == WM_SETTINGS) {    // gear
-        IconDraw(ICON_SETTINGS, x + 5, y + 5, size - 10);
-    } else if (kind == 0) {              // fallback four-pane start glyph
-        int s = size / 9, m = size / 11;
-        GpuFillRect(cx - m - s, cy - m - s, s, s, color);
-        GpuFillRect(cx + m, cy - m - s, s, s, color);
-        GpuFillRect(cx - m - s, cy + m, s, s, color);
-        GpuFillRect(cx + m, cy + m, s, s, color);
-    } else if (kind == 100) {            // magnifier
-        GpuFillCircle(cx - 2, cy - 2, r - 1, GpuColor(0, 0, 0));
-        GpuDrawRect(cx - 2 - r, cy - 2 - r, (r - 1) * 2, (r - 1) * 2, color, 2);
-        GpuDrawLine(cx + r - 2, cy + r - 2, cx + r + 3, cy + r + 3, color);
-    } else if (kind == WM_3D) {          // cube
-        GpuDrawRect(cx - r, cy - r, r * 2, r * 2, color, 2);
-        GpuDrawLine(cx - r, cy - r, cx - r / 2, cy - r - r / 2, color);
-        GpuDrawLine(cx + r, cy - r, cx + r / 2, cy - r - r / 2, color);
-        GpuDrawLine(cx - r / 2, cy - r - r / 2, cx + r / 2, cy - r - r / 2, color);
-    } else if (kind == WM_SYSTEM) {      // gauge
-        GpuFillCircle(cx, cy, r + 2, GpuColor(0, 0, 0));
-        GpuDrawLine(cx - r, cy + r / 2, cx, cy - r, color);
-        GpuDrawLine(cx, cy - r, cx + r, cy + r / 2, color);
-        GpuDrawLine(cx, cy, cx + r / 2, cy - r / 2, color);
-    } else if (kind == WM_BROWSER) {     // globe
-        GpuFillCircle(cx, cy, r + 1, GpuColor(0, 0, 0));
-        GpuDrawRect(cx - r, cy - r, r * 2, r * 2, color, 1);
-        GpuDrawLine(cx - r, cy, cx + r, cy, color);
-        GpuDrawLine(cx, cy - r, cx, cy + r, color);
-    } else if (kind == WM_TERMINAL) {    // console prompt
-        GpuDrawRect(cx - r, cy - r, r * 2, r * 2, color, 1);
-        GpuDrawLine(cx - r / 2, cy - r / 3, cx, cy, color);
-        GpuDrawLine(cx, cy, cx - r / 2, cy + r / 3, color);
-        GpuDrawLine(cx + 1, cy + r / 3, cx + r / 2, cy + r / 3, color);
-    } else if (kind == WM_FILES) {       // Explorer folder
-        IconDraw(ICON_FOLDER, x + 4, y + 4, size - 8);
-    } else if (kind == WM_WIFI) {        // wireless signal
-        int bars = WifiSignalBars();
-        for (int b = 0; b < 4; ++b) {
-            u32 c = b < bars ? color : GpuColor(100, 106, 116);
-            int hh = 3 + b * 3;
-            GpuFillRect(cx - 10 + b * 6, cy + 6 - hh, 4, hh, c);
-        }
-    } else if (kind == 101) {            // power
-        GpuDrawLine(cx, cy - r - 1, cx, cy, color);
-        GpuDrawRect(cx - r, cy - 2, r * 2, 4, color, 2);
+    if (kind == 101) {                   // power: hand-drawn ring + stem
+        int cx = x + size / 2, cy = y + size / 2, r = size / 4;
+        u32 c = GpuColor(255, 255, 255);
+        GpuDrawLine(cx, cy - r - 1, cx, cy, c);
+        GpuDrawRect(cx - r, cy - 2, r * 2, 4, c, 2);
+        return;
     }
+    int id = ICON_GRID;
+    switch (kind) {
+    case 200:         id = ICON_GRID;     break;
+    case 100:         id = ICON_SEARCH;   break;
+    case WM_TERMINAL: id = ICON_TERMINAL; break;
+    case WM_FILES:    id = ICON_FOLDER;   break;
+    case WM_SETTINGS: id = ICON_SETTINGS; break;
+    case WM_BROWSER:  id = ICON_BROWSER;  break;
+    case WM_WIFI:     id = ICON_WIFI;     break;
+    case WM_SYSTEM:   id = ICON_COMPUTER; break;
+    case WM_3D:       id = ICON_IMAGE;    break;
+    default:          id = ICON_GRID;     break;
+    }
+    IconDraw(id, x, y, size);
 }
 
 static void draw_taskbar(int mx, int my)
@@ -1104,77 +1103,139 @@ static void draw_taskbar(int mx, int my)
     update_taskbar_anim(mx, my);
     int barH = WmTaskbarHeight();
     int y = g_lh - barH;
-    // Frosted dark-grey taskbar: blur the wallpaper behind it, translucent
-    // fill, a low-contrast hairline and a soft top specular edge.
-    GpuGlassPanel(0, y, g_lw, barH, 0,
-                  GpuColor(24, 26, 32), 150, 22,
-                  GpuColor(200, 214, 232), 30,
-                  GpuColor(255, 255, 255), 46);
-    TaskButton buttons[16];
+    const UiTheme& t = uiTheme();
+
+    TaskButton buttons[TB_MAX];
     int nb = taskbar_buttons(buttons);
+    int pillY  = g_dock.pillY, pillH = g_dock.pillH;
+    int pillX  = g_dock.x0, pillW = g_dock.x1 - g_dock.x0;
+    int pillR  = pillH / 2;
+
+    // Lume dock: one floating pill hugging the tiles.  Heavy backdrop blur, a
+    // very light dark wash (the wallpaper must read through), one bright
+    // hairline and a specular top edge.  No full-width bar.
+    GpuBlurRect(pillX, pillY, pillW, pillH, pillR);
+    GpuFillRoundRectAlpha(pillX, pillY, pillW, pillH, pillR, t.window, 98);
+    GpuDrawRoundRectAlpha(pillX, pillY, pillW, pillH, pillR,
+                          t.hairlineBright, 78, 1);
+    GpuTopHighlight(pillX, pillY, pillW, pillR, GpuColor(255, 255, 255), 62);
+
+    // Group separators (1px bright hairline, vertically inset).
+    for (int i = 1; i < nb; ++i) {
+        if (dock_group(i) == dock_group(i - 1)) continue;
+        int sx = (buttons[i - 1].x + buttons[i - 1].w + buttons[i].x) / 2;
+        int sh = pillH - 22;
+        GpuFillRectAlpha(sx, pillY + 11, 1, sh, GpuColor(255, 255, 255), 54);
+    }
+
     for (int i = 0; i < nb; ++i) {
         const TaskButton& b = buttons[i];
         bool hover = mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h;
         bool active = b.kind < 100 && WmIndexByKind(b.kind) >= 0 &&
                       !WmAt(WmIndexByKind(b.kind))->minimized;
-        int a = g_btnAnim[i];
-        int rr = g_compact ? 9 : 13;
-        // Button capsule: glass on idle, brighter translucent fill on hover,
-        // solid accent-tinted glass when active.
-        u32 fill = active ? GpuColor(70, 140, 205)
-                   : hover ? GpuColor(96, 100, 110) : GpuColor(48, 52, 60);
-        u8  fa   = active ? 150 : hover ? 130 : 96;
-        GpuGlassPanel(b.x, b.y, b.w, b.h, rr,
-                      fill, fa, active ? 10 : 6,
-                      GpuColor(220, 232, 245), active ? 70 : (hover ? 56 : 26),
-                      GpuColor(255, 255, 255), active ? 70 : 34);
-        // Icon stays anchored to the left as the capsule widens.
-        int iconX = b.x + (g_compact ? 3 : 4);
-        task_icon(b.kind, iconX, b.y, g_compact ? 34 : 44,
-                  b.kind == 101 ? GpuColor(235, 110, 110) : GpuColor(232, 238, 246));
-        // Label fades in with the expansion.
-        if (a > 60) {
-            int lx = b.x + (g_compact ? 30 : 38);
-            u8 la = (u8)((a - 60) * 255 / (256 - 60));
-            GpuFillRectAlpha(lx, b.y + 3, 1, b.h - 6, GpuColor(255, 255, 255),
-                             (u8)(la / 4));
-            GpuDrawText(k_btnLabels[i], lx + 6, b.y + (b.h - GpuTextHeight()) / 2,
-                        glassTextDark());
-        }
+        float hk = uiAnim(0x6000 + i, hover ? 1.0f : 0.0f);
+        int lift = (int)(hk * (g_compact ? 2 : 4));
+        int ts = b.w, tx = b.x, ty = b.y - lift;
+        int rr = g_compact ? 10 : 13;
+
+        // Dark glass chip — the artwork on top carries the colour.
+        u32 chip = hover ? t.surfaceHover : t.surface;
+        GpuFillRoundRectAlpha(tx, ty, ts, ts, rr, chip, hover ? 230 : 152);
+        GpuTopHighlight(tx, ty, ts, rr, GpuColor(255, 255, 255), hover ? 92 : 44);
+        GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, GpuColor(255, 255, 255),
+                              hover ? 112 : 50, 1);
+
+        int isz = ts * 78 / 100;
+        task_icon(b.kind, tx + (ts - isz) / 2, ty + (ts - isz) / 2, isz);
+
+        // Soft mirrored sheen under the chip (fake reflection, 4 rows).
+        for (int k = 0; k < 4; ++k)
+            GpuFillRectAlpha(tx + 3 + k, ty + ts + k, ts - 6 - k * 2, 1,
+                             GpuColor(186, 206, 232), (u8)(24 - k * 6));
+
+        // Running indicator: tiny dot below the pill, like Lume.
         if (active)
-            GpuFillRect(b.x + b.w / 2 - 8, b.y + b.h - 3, 16, 2,
-                        GpuColor(120, 210, 254));
+            GpuFillCircle(b.x + b.w / 2, pillY + pillH + 4, 2,
+                          GpuColor(255, 255, 255));
+
+        // Hover label floating above the dock.
+        if (hk > 0.15f) {
+            const char* lbl = k_btnLabels[i];
+            int tw = GpuTextWidth(lbl);
+            int tipW = tw + 18, tipH = GpuTextHeight() + 8;
+            int tipX = b.x + b.w / 2 - tipW / 2;
+            int tipY = pillY - tipH - 7;
+            GpuFillRoundRectAlpha(tipX, tipY, tipW, tipH, tipH / 2, t.surface,
+                                  (u8)((int)(hk * 240)));
+            GpuDrawRoundRectAlpha(tipX, tipY, tipW, tipH, tipH / 2,
+                                  t.hairlineBright, (u8)((int)(hk * 90)), 1);
+            GpuDrawText(lbl, tipX + 9, tipY + 4, t.text);
+        }
     }
 
-    // Right tray: speaker / network / battery glyphs, clock and date.
+    // ---- tray -------------------------------------------------------------
+    // Explicit left-to-right layout: [wifi][volume][battery] | clock/date.
+    // The pill is drawn FIRST so it never paints over the glyphs or the text.
     SystemTime now;
     SystemClockNow(&now);
     char clock[16], date[24];
     format(clock, sizeof(clock), "%02u:%02u", (u32)now.hour, (u32)now.minute);
     format(date, sizeof(date), "%04u/%02u/%02u", (u32)now.year,
            (u32)now.month, (u32)now.day);
-    int tx = g_lw - (g_compact ? 18 : 28);
-    int ty = y + (barH - g_fontH) / 2;
-    int cw = GpuTextWidth(clock), dw = GpuTextWidth(date);
-    GpuDrawText(clock, tx - cw, ty - (g_compact ? 6 : 10), GpuColor(232, 238, 245));
-    GpuDrawText(date, tx - dw, ty + (g_compact ? 8 : 14), GpuColor(170, 182, 198));
-    int ix = tx - (cw > dw ? cw : dw) - (g_compact ? 30 : 48);
-    int iy = y + barH / 2;
-    // Tray Wi-Fi icon with live signal strength.
+
+    int icoS   = g_compact ? 16 : 20;
+    int gapIco = g_compact ? 8  : 11;
+    int padT   = g_compact ? 14 : 18;
+    int gapT   = g_compact ? 11 : 15;
+    int clockW = GpuTextWidth(clock);
+    int dateW  = GpuTextWidth(date);
+    int infoW  = clockW > dateW ? clockW : dateW;
+    int iconsW = icoS * 3 + gapIco * 2;
+
+    int trayW = padT * 2 + iconsW + gapT * 2 + 1 + infoW;
+    int trayX = g_lw - (g_compact ? 12 : 18) - trayW;
+
+    GpuBlurRect(trayX, pillY, trayW, pillH, pillR);
+    GpuFillRoundRectAlpha(trayX, pillY, trayW, pillH, pillR, t.window, 98);
+    GpuDrawRoundRectAlpha(trayX, pillY, trayW, pillH, pillR,
+                          t.hairlineBright, 78, 1);
+    GpuTopHighlight(trayX, pillY, trayW, pillR, GpuColor(255, 255, 255), 62);
+
+    int cx = trayX + padT;
+    int cy = pillY + pillH / 2;
+
+    // Wi-Fi: four rising bars filled to the live signal strength.
     int bars = WifiSignalBars();
     for (int b = 0; b < 4; ++b) {
-        u32 bc = b < bars ? GpuColor(190, 220, 235) : GpuColor(80, 88, 100);
-        int hh = 3 + b * 2;
-        GpuFillRect(ix - 14 + b * 5, iy + 4 - hh, 3, hh, bc);
+        int hh = 3 + b * 3;
+        u32 bc = b < bars ? t.text : uiAlpha(t.textMuted, 110);
+        GpuFillRect(cx + b * 3, cy + 6 - hh, 2, hh, bc);
     }
-    GpuFillRect(ix, iy - 4, 4, 8, GpuColor(190, 200, 212));
-    GpuFillCircle(ix + 3, iy, 4, GpuColor(190, 200, 212));
-    GpuFillCircle(ix + 10, iy, 6, GpuColor(0, 0, 0));
-    GpuDrawRect(ix + 8, iy - 6, 9, 12, GpuColor(190, 200, 212), 1);
-    GpuFillRect(ix + 21, iy + 5, 3, 2, GpuColor(0, 0, 0));
-    GpuFillRect(ix + 23, iy + 1, 6, 10, GpuColor(0, 0, 0));
-    GpuDrawRect(ix + 23, iy + 1, 6, 10, GpuColor(190, 200, 212), 1);
-    GpuFillRect(ix + 29, iy + 3, 2, 6, GpuColor(190, 200, 212));
+    cx += icoS + gapIco;
+
+    // Volume: cone + body + two sound arcs.
+    GpuFillRect(cx, cy - 2, 3, 4, t.textDim);
+    GpuFillRect(cx + 2, cy - 5, 4, 10, t.textDim);
+    GpuFillRect(cx + 11, cy - 7, 1, 4, t.textDim);
+    GpuFillRect(cx + 12, cy - 3, 1, 6, t.textDim);
+    GpuFillRect(cx + 11, cy + 3, 1, 4, t.textDim);
+    cx += icoS + gapIco;
+
+    // Battery: outline, cap and a 70% charge bar.
+    int bw = g_compact ? 18 : 22, bh = g_compact ? 9 : 11;
+    GpuDrawRect(cx, cy - bh / 2, bw, bh, t.textDim, 1);
+    GpuFillRect(cx + bw, cy - 2, 2, 4, t.textDim);
+    GpuFillRect(cx + 2, cy - bh / 2 + 2, (bw - 4) * 7 / 10, bh - 4, t.text);
+
+    // Hairline divider, then the two-line clock.
+    int sepX = trayX + padT + iconsW + gapT;
+    GpuFillRectAlpha(sepX, pillY + 12, 1, pillH - 24, GpuColor(255, 255, 255), 54);
+
+    int lineH = GpuTextHeight();
+    int textX = sepX + gapT;
+    int textY = pillY + (pillH - (lineH * 2 + 1)) / 2;
+    GpuDrawText(clock, textX, textY, t.text);
+    GpuDrawText(date, textX, textY + lineH + 1, t.textMuted);
 }
 
 // ---------------------------------------------------------------------------
@@ -1246,6 +1307,7 @@ static void draw_desktop()
 {
     layout_init();
     GpuResetClip();
+    uiAnimBeginFrame();
     if (!g_bg || g_bgW != (u32)g_lw || g_bgH != (u32)g_lh) {
         g_bg = (u32*)kmalloc_aligned((usize)g_lw * g_lh * 4, 16);
         g_bgW = g_bg ? (u32)g_lw : 0;
@@ -1430,7 +1492,7 @@ void ShellRun()
         bool animated = (front >= 0 && (WmAt(front)->kind == WM_3D ||
                                         WmAt(front)->kind == WM_APP)) ||
                         StartMenuIsOpen() || WmSnapTarget() != 0 ||
-                        g_btnAnimating;
+                        g_btnAnimating || uiAnyAnimating();
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
                        g_lastDraw == 0 || animated || (now - g_lastDraw >= 100);
         if (fullDue) {
