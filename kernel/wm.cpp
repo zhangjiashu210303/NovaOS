@@ -54,7 +54,7 @@ int WmTitleHeight()   { return g_screenW < 1440 ? 32 : 44; }
 
 static bool usable(const WmWindow& w) { return w.used && !w.minimized; }
 static int button_width()  { return WmTitleHeight(); }
-static int button_gap()    { return g_screenW < 1440 ? 4 : 8; }
+static int button_gap()    { return 0; }   // Win11 packs them edge to edge
 
 // Hit-test helpers: callers set g_hitMouseX before using button_at().
 static int g_hitMouseX = 0;
@@ -448,31 +448,35 @@ static void top_round(int x, int y, int w, int h, int r, u32 col)
     GpuFillCircle(x + w - r - 1, y + r, r, col);
 }
 
+// Windows 11 caption glyphs: 10x10, one-pixel strokes, optically centred.
 static void glyph_min(int x, int y, int bw, u32 col)
 {
-    GpuFillRect(x + bw / 4, y + WmTitleHeight() / 2, bw / 2, 2, col);
+    int cy = y + WmTitleHeight() / 2;
+    GpuFillRect(x + bw / 2 - 5, cy, 10, 1, col);
 }
 
 static void glyph_max(int x, int y, int bw, u32 col)
 {
-    int m = bw / 4, s = bw / 2, yy = y + WmTitleHeight() / 2 - s / 2;
-    GpuDrawRect(x + m, yy, s, s, col, 1);
+    int cy = y + WmTitleHeight() / 2;
+    GpuDrawRect(x + bw / 2 - 5, cy - 5, 10, 10, col, 1);
 }
 
 static void glyph_restore(int x, int y, int bw, u32 col)
 {
-    int m = bw / 4, s = bw / 2;
-    int yy = y + WmTitleHeight() / 2 - s / 2;
-    GpuDrawRect(x + m + 3, yy, s - 3, s - 3, col, 1);
-    GpuFillRect(x + m, yy + 3, s - 3, 1, col);
-    GpuFillRect(x + m, yy + 3, 1, s - 3, col);
+    int cy = y + WmTitleHeight() / 2;
+    int x0 = x + bw / 2 - 5;
+    // Back pane (top-right), then the front pane overlapping it.
+    GpuFillRect(x0 + 3, cy - 5, 7, 1, col);
+    GpuFillRect(x0 + 9, cy - 5, 1, 7, col);
+    GpuDrawRect(x0, cy - 2, 8, 8, col, 1);
 }
 
 static void glyph_close(int x, int y, int bw, u32 col)
 {
-    int cx = x + bw / 2, cy = y + WmTitleHeight() / 2, r = bw / 5;
-    GpuDrawLine(cx - r, cy - r, cx + r, cy + r, col);
-    GpuDrawLine(cx + r, cy - r, cx - r, cy + r, col);
+    int cy = y + WmTitleHeight() / 2;
+    int x0 = x + bw / 2 - 5;
+    GpuDrawLine(x0, cy - 5, x0 + 9, cy + 4, col);
+    GpuDrawLine(x0 + 9, cy - 5, x0, cy + 4, col);
 }
 
 // Small kind-specific glyph drawn at the left edge of the title bar.
@@ -595,16 +599,15 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
                 int bid = 0x7000 + i * 4 + b;
                 float k = uiAnim(bid, hover ? 1.0f : 0.0f);
                 if (k > 0.02f) {
-                    // macOS-style traffic light: amber / green / red on hover.
-                    u32 hc = (b == 0) ? GpuColor(230, 172, 64)
-                             : (b == 1) ? GpuColor(84, 196, 108)
-                                        : GpuColor(224, 74, 84);
-                    int rr = (th - 12) / 2;
-                    GpuFillRoundRectAlpha(bx + bw / 2 - rr, w.y + th / 2 - rr,
-                                          rr * 2, rr * 2, rr, hc,
-                                          (u8)((int)(k * 235)));
+                    // Win11: neutral wash for min/max, solid #C42B1C for close.
+                    if (b == 2)
+                        GpuFillRectAlpha(bx, w.y + 1, bw, th - 2, GpuColor(196, 43, 28),
+                                         (u8)((int)(k * 255)));
+                    else
+                        GpuFillRectAlpha(bx, w.y + 1, bw, th - 2, GpuColor(255, 255, 255),
+                                         (u8)((int)(k * 22)));
                 }
-                u32 fg = (b == 2 && hover) ? GpuColor(255, 255, 255) : t.text;
+                u32 fg = (b == 2 && k > 0.5f) ? GpuColor(255, 255, 255) : t.text;
                 if (b == 0) glyph_min(bx, w.y, bw, fg);
                 else if (b == 1) {
                     if (w.maximized) glyph_restore(bx, w.y, bw, fg);
