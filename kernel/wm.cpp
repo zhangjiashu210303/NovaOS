@@ -28,11 +28,15 @@ struct AppSurface {
     int  win;
     int  w, h;
     u32* pixels;
+    AppDrawFn  draw;
+    AppKeyFn   key;
+    AppMouseFn mouse;
 };
 static AppSurface g_surfaces[WM_MAX_WINDOWS];
 
 static const int WP_W = 480, WP_H = 270;
 static WmContentClickFn g_contentClick = nullptr;
+static AppSurface* surface_for_win(int index);   // defined below
 
 void WmSetContentClick(WmContentClickFn fn) { g_contentClick = fn; }
 
@@ -546,13 +550,15 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
             if (cw > 8 && ch > 8) {
                 GpuSetClip(cx, cy, cw, ch);
                 if (w.kind == WM_APP) {
-                    AppSurface& s = g_surfaces[i];
-                    if (s.used && s.pixels) {
-                        int sw = s.w < cw ? s.w : cw;
-                        int sh = s.h < ch ? s.h : ch;
+                    AppSurface* sp = surface_for_win(i);
+                    if (sp && sp->used && sp->pixels) {
+                        // Let the app repaint its surface on demand.
+                        if (sp->draw) sp->draw(i);
+                        int sw = sp->w < cw ? sp->w : cw;
+                        int sh = sp->h < ch ? sp->h : ch;
                         for (int yy = 0; yy < sh; ++yy)
                             memcpy(GpuInfo().back + (usize)(cy + yy) * (usize)GpuWidth() + cx,
-                                   s.pixels + (usize)yy * (usize)s.w,
+                                   sp->pixels + (usize)yy * (usize)sp->w,
                                    (usize)sw * 4);
                     }
                 } else if (paint) {
@@ -658,10 +664,77 @@ void WmAppClose(int index)
 {
     for (int i = 0; i < WM_MAX_WINDOWS; ++i)
         if (g_surfaces[i].used && g_surfaces[i].win == index) {
-            g_surfaces[i].used = false;
-            g_surfaces[i].pixels = nullptr;  // kernel heap is bump allocated
+        g_surfaces[i].used = false;
+        g_surfaces[i].pixels = nullptr;  // kernel heap is bump allocated
+        g_surfaces[i].draw = nullptr;
+        g_surfaces[i].key = nullptr;
+        g_surfaces[i].mouse = nullptr;
             break;
         }
     if (index >= 0 && index < WM_MAX_WINDOWS)
         g_windows[index].used = false;
+}
+
+// ---------------------------------------------------------------------------
+// Interactive applications
+// ---------------------------------------------------------------------------
+
+static AppSurface* surface_for_win(int index)
+{
+    for (int i = 0; i < WM_MAX_WINDOWS; ++i)
+        if (g_surfaces[i].used && g_surfaces[i].win == index)
+            return &g_surfaces[i];
+    return nullptr;
+}
+
+bool WmAppSetCallbacks(int index, AppDrawFn draw, AppKeyFn key, AppMouseFn mouse)
+{
+    AppSurface* s = surface_for_win(index);
+    if (!s) return false;
+    s->draw = draw;
+    s->key = key;
+    s->mouse = mouse;
+    return true;
+}
+
+int WmAppFindByTitle(const char* title)
+{
+    if (!title) return -1;
+    for (int i = 0; i < WM_MAX_WINDOWS; ++i)
+        if (g_surfaces[i].used && strcmp(g_windows[g_surfaces[i].win].title, title) == 0)
+            return g_surfaces[i].win;
+    return -1;
+}
+
+void WmAppCallDraw(int index)
+{
+    AppSurface* s = surface_for_win(index);
+    if (s && s->draw) s->draw(index);
+}
+
+void WmAppCallKey(int index, int key)
+{
+    AppSurface* s = surface_for_win(index);
+    if (s && s->key) s->key(index, key);
+}
+
+void WmAppCallMouse(int index, int x, int y, int buttons)
+{
+    AppSurface* s = surface_for_win(index);
+    if (s && s->mouse) s->mouse(index, x, y, buttons);
+}
+
+bool WmAppScreenToClient(int index, int sx, int sy, int* cx, int* cy)
+{
+    if (index < 0 || index >= WM_MAX_WINDOWS) return false;
+    WmWindow& w = g_windows[index];
+    if (!w.used || w.minimized) return false;
+    int radius = g_screenW < 1440 ? 8 : 12;
+    int inset = radius - 2;
+    int x0 = w.x + inset, y0 = w.y + WmTitleHeight();
+    int x1 = x0 + w.w - 2 * inset, y1 = y0 + w.h - WmTitleHeight() - inset;
+    if (sx < x0 || sx >= x1 || sy < y0 || sy >= y1) return false;
+    if (cx) *cx = sx - x0;
+    if (cy) *cy = sy - y0;
+    return true;
 }

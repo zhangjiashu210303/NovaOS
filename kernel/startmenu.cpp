@@ -6,6 +6,7 @@
 #include "power.h"
 #include "bootfs.h"
 #include "sysmem.h"
+#include "shell.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS Start menu — a centred, rounded panel above the taskbar with a
@@ -25,21 +26,24 @@ struct Pin {
     const char* label;
     int icon;
     int kind;                       // WM_* to open, -1 = command action
-    int action;                     // 0 window, 1 shutdown, 2 reboot
+    int action;                     // 0 window, 1 shutdown, 2 reboot, 3 launch EXE
+    const char* exe;                // for action 3
 };
 static const Pin k_pins[] = {
-    { "终端",       ICON_TERMINAL,  WM_TERMINAL, 0 },
-    { "文件资源管理器", ICON_FOLDER, WM_FILES,  0 },
-    { "设置",       ICON_SETTINGS,  WM_SETTINGS, 0 },
-    { "浏览器",     ICON_BROWSER,   WM_BROWSER, 0 },
-    { "Wi-Fi",      ICON_WIFI,      WM_WIFI,    0 },
-    { "系统监视器", ICON_COMPUTER,  WM_SYSTEM,  0 },
-    { "3D 渲染",    ICON_GRID,      WM_3D,      0 },
-    { "图片",       ICON_PICTURES,  WM_FILES,   0 },
-    { "文档",       ICON_DOCUMENTS, WM_FILES,   0 },
-    { "下载",       ICON_DOWNLOAD,  WM_FILES,   0 },
-    { "关机",       ICON_INFO,      -1,         1 },
-    { "重启",       ICON_REFRESH,   -1,         2 },
+    { "终端",       ICON_TERMINAL,  WM_TERMINAL, 0, nullptr },
+    { "文件资源管理器", ICON_FOLDER, WM_FILES,  0, nullptr },
+    { "NovaOffice", ICON_DOCUMENTS, -1, 3, "OFFICE.EXE" },
+    { "NovaPaint",  ICON_PICTURES,  -1, 3, "PAINT.EXE"  },
+    { "设置",       ICON_SETTINGS,  WM_SETTINGS, 0, nullptr },
+    { "浏览器",     ICON_BROWSER,   WM_BROWSER, 0, nullptr },
+    { "Wi-Fi",      ICON_WIFI,      WM_WIFI,    0, nullptr },
+    { "系统监视器", ICON_COMPUTER,  WM_SYSTEM,  0, nullptr },
+    { "3D 渲染",    ICON_GRID,      WM_3D,      0, nullptr },
+    { "图片",       ICON_PICTURES,  WM_FILES,   0, nullptr },
+    { "文档",       ICON_DOCUMENTS, WM_FILES,   0, nullptr },
+    { "下载",       ICON_DOWNLOAD,  WM_FILES,   0, nullptr },
+    { "关机",       ICON_INFO,      -1,         1, nullptr },
+    { "重启",       ICON_REFRESH,   -1,         2, nullptr },
 };
 static const int k_pinCount = (int)(sizeof(k_pins) / sizeof(k_pins[0]));
 
@@ -251,6 +255,7 @@ static void launch_pin(int i)
     StartMenuClose();
     if (p.action == 1) PowerShutdown();
     else if (p.action == 2) PowerReboot();
+    else if (p.action == 3) ShellLaunchApp(p.exe, "");
     else if (p.kind >= 0) WmOpen(p.kind);
 }
 

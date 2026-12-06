@@ -7,3 +7,6 @@
 // (nova_print, nova_exit, ...) exported by the loader.
 // Returns 0 on success, negative on a loader error.
 int PeRunFile(const char* path);
+// Set the launch argument visible to a PE via nova_get_arg().  Used by the
+// file manager to open a document in the matching application.
+void PeSetArg(const char* s);

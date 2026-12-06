@@ -1,0 +1,13 @@
+[package]
+name = "office-core-nova"
+version = "0.1.0"
+edition = "2021"
+description = "no_std port of rust-office office-core (document model + editing engine) for NovaOS"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"

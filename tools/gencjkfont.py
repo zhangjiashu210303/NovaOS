@@ -21,7 +21,8 @@ def wanted(cp):
 
 def main():
     chars = set()
-    patterns = ["kernel/*.cpp", "kernel/*.h", "kernel/*.inc"]
+    patterns = ["kernel/*.cpp", "kernel/*.h", "kernel/*.inc",
+                "programs/apps/*/src/*.rs", "programs/rustwei/src/*.rs"]
     for pattern in patterns:
         for path in glob.glob(os.path.join(ROOT, pattern)):
             try:

@@ -1,0 +1,14 @@
+[package]
+name = "paint"
+version = "1.0.0"
+edition = "2021"
+description = "NovaPaint - a Rust image editor for NovaOS"
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

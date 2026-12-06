@@ -33,6 +33,21 @@ compatibility layer, and support for freestanding Rust programs.
   hardware without an NTFS volume.
 - **rustwei**: a freestanding Rust (`no_std`) program linked to the NovaOS
   native ABI and run by the PE loader.
+- **Writable RAM drive** (`ramfs`): real create/delete/rename/read/write in the
+  file manager's `Nova 盘 (N:)` view.  Documents and images saved by the apps
+  live here for the session.  `ramfs` shell command lists its contents.
+- **Interactive Rust apps**: the SDK supports `nova_app_callbacks` (draw/key/
+  mouse), so a Rust PE can register callbacks and stay live.  Two apps ship:
+  - **NovaOffice** (`OFFICE.EXE`, shell `office`): word processor.  Its document
+    model and editing engine are a `no_std` port of the open-source
+    [rust-office](https://github.com/rsasaki0109/rust-office) `office-core`
+    crate (MIT OR Apache-2.0; see `programs/apps/office-core/ATTRIBUTION.md`):
+    paragraphs/runs/styles, caret + selection, undo/redo, bold/italic/underline,
+    lists, word/char counts, save/open to the RAM drive.
+  - **NovaPaint** (`PAINT.EXE`, shell `paint`): raster editor with pen, eraser,
+    line, rect, circle, flood fill, palette, undo and image save/open.
+- Start menu pins for both apps; double-clicking a `.TXT`/`.PIC` file in
+  Explorer opens it in the matching app.
 
 ## Layout
 
@@ -60,6 +75,15 @@ build.bat          rem HELLO.EXE, WINAPI.EXE
 build_real.bat     rem REALAPP.EXE (static CRT)
 build_rust.bat     rem RUSTWEI.EXE (requires Rust + MSVC)
 ```
+
+All three Rust apps (plus the open-source office engine) build in one step:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-apps.ps1
+rem -> RUSTWEI.EXE, OFFICE.EXE, PAINT.EXE in programs\build\
+```
+Then copy the EXEs into `esp\NOVAOS\` before writing the USB (or run
+`tools\update-usb.ps1`, which deploys `programs\build\*.EXE`).
 
 ## Run in QEMU
 

@@ -1,0 +1,17 @@
+[package]
+name = "office"
+version = "1.0.0"
+edition = "2021"
+description = "NovaOffice - a Rust word processor for NovaOS"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+office-core-nova = { path = "../office-core" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

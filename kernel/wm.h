@@ -64,6 +64,22 @@ u32* WmAppSurface(int index, int* w, int* h);
 void WmAppDirty(int index);
 void WmAppClose(int index);
 
+// --- Interactive application callbacks -----------------------------------
+// Once a Rust app creates a window it registers callbacks and returns; the
+// PE image stays resident so these function pointers remain valid.  The shell
+// dispatches draw/key/mouse events into the app on subsequent frames.
+typedef void (*AppDrawFn)(int id);
+typedef void (*AppKeyFn)(int id, int key);
+typedef void (*AppMouseFn)(int id, int x, int y, int buttons);
+// buttons bit0 = left, bit1 = right; x/y are window-client relative.
+bool WmAppSetCallbacks(int index, AppDrawFn draw, AppKeyFn key, AppMouseFn mouse);
+int  WmAppFindByTitle(const char* title);  // find a live app window by title
+void WmAppCallDraw(int index);
+void WmAppCallKey(int index, int key);
+void WmAppCallMouse(int index, int x, int y, int buttons);
+// Convert screen coordinates to a window's client-relative coordinates.
+bool WmAppScreenToClient(int index, int sx, int sy, int* cx, int* cy);
+
 // --- Visual polish -------------------------------------------------------
 // Snapping state used during a drag: 0 none, 1 left, 2 right, 3 maximise.
 int  WmSnapTarget();

@@ -9,6 +9,18 @@ static volatile bool g_ctrl = false;
 static volatile bool g_alt = false;
 static volatile u8 g_debugCodes[8];
 static volatile int g_debugIndex = 0;
+static char g_special[32];
+static volatile u32 g_specHead = 0, g_specTail = 0;
+
+static void push_special(char c)
+{
+    if (!c) return;
+    u32 next = (g_specHead + 1) & 31;
+    if (next != g_specTail) {
+        g_special[g_specHead] = c;
+        g_specHead = next;
+    }
+}
 
 static void push_char(char c)
 {
@@ -118,6 +130,8 @@ void KeyboardInit()
 {
     g_head = 0;
     g_tail = 0;
+    g_specHead = 0;
+    g_specTail = 0;
     g_shift = false;
     g_ctrl = false;
     g_alt = false;
@@ -157,6 +171,34 @@ void KeyboardIrq()
     if (sc == 0xFA || sc == 0xFC || sc == 0xFD || sc == 0xF0)
         return;
 
+    // Extended (0xE0) scancodes: navigation cluster and right modifiers.
+    // sc == 0xE0 is the prefix; the following byte carries the actual key.
+    static bool s_ext = false;
+    if (sc == 0xE0) { s_ext = true; return; }
+    if (s_ext) {
+        s_ext = false;
+        bool down = (sc & 0x80) == 0;
+        u8 code = (u8)(sc & 0x7F);
+        if (code == 0x1D) { g_ctrl = down; return; }   // right Ctrl
+        if (code == 0x38) { g_alt = down; return; }    // right Alt
+        if (!down) return;
+        char special = 0;
+        switch (code) {
+            case 0x4B: special = 1; break;  // Left
+            case 0x4D: special = 2; break;  // Right
+            case 0x48: special = 3; break;  // Up
+            case 0x50: special = 4; break;  // Down
+            case 0x47: special = 5; break;  // Home
+            case 0x4F: special = 6; break;  // End
+            case 0x53: special = 7; break;  // Delete
+            case 0x49: special = 8; break;  // PgUp
+            case 0x51: special = 9; break;  // PgDn
+            default: break;
+        }
+        push_special(special);
+        return;
+    }
+
     bool down = (sc & 0x80) == 0;
     u8 code = (u8)(sc & 0x7F);
     if (code == 0x2A || code == 0x36) {
@@ -179,7 +221,15 @@ int KeyboardGetChar()
     return (unsigned char)c;
 }
 
-bool KeyboardAvailable() { return g_head != g_tail; }
+int KeyboardGetSpecial()
+{
+    if (g_specHead == g_specTail) return -1;
+    char c = g_special[g_specTail];
+    g_specTail = (g_specTail + 1) & 31;
+    return (unsigned char)c;
+}
+
+bool KeyboardAvailable() { return g_head != g_tail || g_specHead != g_specTail; }
 bool KeyboardCtrl() { return g_ctrl; }
 bool KeyboardAlt()  { return g_alt; }
 u8 KeyboardDebugCode(int index)

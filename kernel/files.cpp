@@ -3,6 +3,9 @@
 #include "icons.h"
 #include "bootfs.h"
 #include "ntfs.h"
+#include "ramfs.h"
+#include "shell.h"
+#include "idt.h"
 #include "format.h"
 #include "wm.h"
 
@@ -24,6 +27,9 @@ static int     g_view = FV_COMPUTER;
 static int     g_hist[16];
 static int     g_histN = 0, g_histP = -1;
 static bool    g_grid = true;
+// Double-click detection for opening files in their apps.
+static int     g_lastClickIdx = -1;
+static u64     g_lastClickTick = 0;
 
 // --- Explorer interaction state -------------------------------------------
 static int     g_sort = 0;          // 0 name, 1 size, 2 type
@@ -67,6 +73,7 @@ static const char* view_name(int v)
     case FV_MUSIC:     return "音乐";
     case FV_VIDEO:     return "视频";
     case FV_DOWNLOADS: return "下载";
+    case FV_RAM:       return "Nova 盘 (N:)";
     case FV_TRASH:     return "回收站";
     default:           return "NovaOS";
     }
@@ -221,6 +228,7 @@ static void refresh()
         add_visible("软件 (D:)", 0, ICON_DRIVE, -1);
         add_visible("NOVAOS (F:)", 0, ICON_DRIVE, FV_BOOT);
         add_visible("NOVA-DATA (G:)", 0, ICON_DRIVE, FV_NTFS);
+        add_visible("Nova 盘 (N:)", 0, ICON_DRIVE, FV_RAM);
         break;
     case FV_BOOT:
         for (int i = 0; i < BootFsCount(); ++i)
@@ -230,6 +238,14 @@ static void refresh()
         char names[128][64];
         u64 sizes[128];
         int n = NtfsRootSnapshot(names, sizes, 128);
+        for (int i = 0; i < n; ++i)
+            add_visible(names[i], sizes[i], icon_for(names[i]), -1);
+        break;
+    }
+    case FV_RAM: {
+        char names[128][64];
+        u64 sizes[128];
+        int n = RamFsSnapshot(names, sizes, 128);
         for (int i = 0; i < n; ++i)
             add_visible(names[i], sizes[i], icon_for(names[i]), -1);
         break;
@@ -865,6 +881,24 @@ static bool overlay_click(int mx, int my)
     return false;
 }
 
+// Open a file entry in the matching app based on its extension.  Word files
+// go to the ported rust-office engine (OFFICE.EXE), images to PAINT.EXE.
+static void open_file_entry(const FEntry& e)
+{
+    const char* name = e.name;
+    const char* dot = name;
+    while (*dot && *dot != '.') ++dot;
+    if (*dot) ++dot;
+    bool image = false;
+    if (strncmp(dot, "pic", 3) == 0 || strncmp(dot, "bmp", 3) == 0 ||
+        strncmp(dot, "png", 3) == 0 || strncmp(dot, "jpg", 3) == 0)
+        image = true;
+    if (image)
+        ShellLaunchApp("PAINT.EXE", name);
+    else
+        ShellLaunchApp("OFFICE.EXE", name);
+}
+
 void FilesClick(int mx, int my)
 {
     if (overlay_click(mx, my)) return;
@@ -939,10 +973,19 @@ void FilesClick(int mx, int my)
     if (i >= 0) {
         g_sel = i;
         g_searchFocus = false;
-        if (g_entries[i].target >= 0)
+        if (g_entries[i].target >= 0) {
             FilesOpen(g_entries[i].target);
+        } else {
+            // Double-click a file (within 500ms on the same entry) opens it.
+            u64 now = TimerTicks();
+            if (g_lastClickIdx == i && now - g_lastClickTick < 500 && g_entries[i].size >= 0)
+                open_file_entry(g_entries[i]);
+            g_lastClickIdx = i;
+            g_lastClickTick = now;
+        }
     } else {
         g_searchFocus = false;
+        g_lastClickIdx = -1;
     }
 }
 

@@ -23,6 +23,7 @@
 #include "startmenu.h"
 #include "icons.h"
 #include "drv.h"
+#include "ramfs.h"
 #include "d2d1.h"
 #include "html.h"
 #include "browser_page.h"
@@ -139,6 +140,10 @@ static void cmd_help()
          "  settings      open the Settings app\n"
          "  start         toggle the Start menu\n"
          "  desktop       show the desktop (minimise all)\n"
+         "  office        open Notepad Office (word processor)\n"
+         "  paint         open Paint Studio (image editor)\n"
+         "  notepad       open a plain-text editor\n"
+         "  ramfs         list writable RAM drive files\n"
          "  wifi          show Wi-Fi status\n"
          "  wifi scan     rescan access points\n"
          "  wifi list     list available networks\n"
@@ -303,6 +308,18 @@ static void run_command(const char* line)
         StartMenuToggle();
     else if (strcmp(cmd, "desktop") == 0)
         WmShowDesktop();
+    else if (strcmp(cmd, "office") == 0 || strcmp(cmd, "word") == 0)
+        run_exec("OFFICE.EXE");
+    else if (strcmp(cmd, "paint") == 0 || strcmp(cmd, "ps") == 0)
+        run_exec("PAINT.EXE");
+    else if (strcmp(cmd, "notepad") == 0)
+        run_exec("NOTEPAD.EXE");
+    else if (strcmp(cmd, "ramfs") == 0) {
+        int n = RamFsCount();
+        ShellPrint("RAM drive: %d file(s)\n", n);
+        for (int i = 0; i < n && i < 64; ++i)
+            ShellPrint("  %-28s %8u bytes\n", RamFsName(i), RamFsSize(i));
+    }
     else if (strcmp(cmd, "wifi") == 0) {
         if (strcmp(arg, "scan") == 0) {
             int n = WifiScan();
@@ -649,12 +666,26 @@ static void run_batch_file(const char* path, const char* argstr)
     ShellPrint("cmd: '%s' finished\n", path);
 }
 
+void ShellLaunchApp(const char* exe, const char* arg)
+{
+    if (!exe || !*exe) return;
+    PeSetArg(arg ? arg : "");
+    PeRunFile(exe);
+}
+
 void ShellInit()
 {
     g_lineCount = 0;
     g_inputLen = 0;
     g_lastDraw = 0;
     g_commandCount = 0;
+    RamFsInit();
+    // Seed a couple of starter documents so the file manager has writable
+    // content to open on first boot.
+    RamFsWriteText("README.TXT",
+        "Welcome to NovaOS!\n"
+        "This file lives on the writable RAM drive.\n"
+        "Open it with Notepad from the file manager.\n");
     WmInit((int)GpuWidth(), (int)GpuHeight());
     WifiInit();
     DrvInitAll();
@@ -1222,9 +1253,20 @@ void ShellRun()
             bool terminalFront = front >= 0 && WmAt(front)->kind == WM_TERMINAL;
             bool settingsFront = front >= 0 && WmAt(front)->kind == WM_SETTINGS;
             bool filesFront = front >= 0 && WmAt(front)->kind == WM_FILES;
+            bool appFront = front >= 0 && WmAt(front)->kind == WM_APP;
             // Start menu consumes all keyboard input while open.
             if (StartMenuIsOpen()) {
                 StartMenuKey(c);
+                g_lastDraw = 0;
+            }
+            // Interactive app windows consume keyboard input (typing, shortcuts).
+            else if (appFront) {
+                // Encode Ctrl+letter as 0x200 | lower-case so apps can read
+                // shortcuts (Ctrl+S etc.) alongside plain characters.
+                int appKey = c;
+                if (KeyboardCtrl() && c >= 'A' && c <= 'Z') appKey = c + 32;
+                if (KeyboardCtrl() && c >= 'a' && c <= 'z') appKey = 0x200 | c;
+                WmAppCallKey(front, appKey);
                 g_lastDraw = 0;
             }
             // Settings forwards navigation keys (Escape closes it).
@@ -1265,6 +1307,20 @@ void ShellRun()
             }
         }
 
+        // Navigation keys (arrows, Home/End, Delete) go to the active app,
+        // encoded as 0x100 | code (see KeyboardGetSpecial).
+        {
+            int sk = KeyboardGetSpecial();
+            if (sk >= 0) {
+                int afront = WmFront();
+                if (afront >= 0 && WmAt(afront)->kind == WM_APP)
+                    WmAppCallKey(afront, 0x100 | sk);
+                else if (afront >= 0 && WmAt(afront)->kind == WM_FILES && sk == 7)
+                    FilesKey(46, KeyboardCtrl());
+                g_lastDraw = 0;
+            }
+        }
+
         u8 mb = 0;
         int prevMx = g_mx, prevMy = g_my;
         MouseRead(&g_mx, &g_my, &mb);
@@ -1272,6 +1328,21 @@ void ShellRun()
         bool clicked = (mb & 1) && !(g_prevButtons & 1);
         bool rightClicked = (mb & 2) && !(g_prevButtons & 2);
         bool wmChanged = WmMouse(g_mx, g_my, mb, g_prevButtons);
+        // An interactive app window receives mouse events in client coords.
+        // Only dispatch press/release (and drag while held) so it can implement
+        // click and paint gestures; the taskbar still wins via handle_click.
+        {
+            int afront = WmFront();
+            if (afront >= 0 && WmAt(afront)->kind == WM_APP && !StartMenuIsOpen()) {
+                int ax = 0, ay = 0;
+                if (WmAppScreenToClient(afront, g_mx, g_my, &ax, &ay)) {
+                    u8 appBtn = (u8)((mb & 1) ? 1 : 0) | (u8)((mb & 2) ? 2 : 0);
+                    bool press = clicked || rightClicked || ((mb & 3) && (moved || appBtn));
+                    if (press)
+                        WmAppCallMouse(afront, ax, ay, appBtn);
+                }
+            }
+        }
         if (clicked && !wmChanged)
             handle_click(g_mx, g_my);
         if (rightClicked) {
@@ -1294,7 +1365,8 @@ void ShellRun()
         // small cursor rectangles, which keeps low-resolution panels fast.
         u64 now = TimerTicks();
         int front = WmFront();
-        bool animated = (front >= 0 && WmAt(front)->kind == WM_3D) ||
+        bool animated = (front >= 0 && (WmAt(front)->kind == WM_3D ||
+                                        WmAt(front)->kind == WM_APP)) ||
                         StartMenuIsOpen() || WmSnapTarget() != 0;
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
                        g_lastDraw == 0 || animated || (now - g_lastDraw >= 100);

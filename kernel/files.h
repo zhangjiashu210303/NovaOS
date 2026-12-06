@@ -11,6 +11,7 @@ enum FilesView {
     FV_MUSIC,
     FV_VIDEO,
     FV_DOWNLOADS,
+    FV_RAM,             // writable in-memory drive
     FV_TRASH,
     FV_COUNT,
 };

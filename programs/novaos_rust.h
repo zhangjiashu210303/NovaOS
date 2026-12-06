@@ -64,6 +64,29 @@ void nova_window_rect(int id, int x, int y, int w, int h, unsigned color, int th
 void nova_window_roundrect(int id, int x, int y, int w, int h, int radius, unsigned color);
 void nova_window_line(int id, int x0, int y0, int x1, int y1, unsigned color);
 void nova_window_text(int id, const char* text, int x, int y, unsigned color, int scale);
+void nova_window_blit(int id, const unsigned* pixels, int x, int y, int w, int h);
+
+// Interactive applications: register callbacks and keep the window alive after
+// nova_start returns.  draw(id) repaints the window surface; key(id,key) and
+// mouse(id,x,y,buttons) receive input.  Buttons bit0=left, bit1=right.
+typedef void (*nova_draw_fn)(int id);
+typedef void (*nova_key_fn)(int id, int key);
+typedef void (*nova_mouse_fn)(int id, int x, int y, int buttons);
+int  nova_app_callbacks(int id, nova_draw_fn draw, nova_key_fn key, nova_mouse_fn mouse);
+int  nova_app_find(const char* title);   // focus an existing window; -1 if none
+
+// Writable RAM file system (session-persistent for this boot).
+int  nova_fs_create(const char* name);
+int  nova_fs_mkdir(const char* name);
+int  nova_fs_delete(const char* name);
+int  nova_fs_rename(const char* from, const char* to);
+int  nova_fs_write(const char* name, const void* data, unsigned n, int append);
+unsigned nova_fs_read(const char* name, void* out, unsigned cap);
+unsigned nova_fs_size(const char* name);
+int  nova_fs_exists(const char* name);
+unsigned nova_fs_count(void);
+int  nova_fs_name(unsigned index, char* out, unsigned cap);
+void nova_get_arg(char* out, unsigned cap);
 
 #ifdef __cplusplus
 }

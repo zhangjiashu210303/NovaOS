@@ -19,3 +19,17 @@ EXPORTS
     nova_window_roundrect
     nova_window_line
     nova_window_text
+    nova_window_blit
+    nova_app_callbacks
+    nova_app_find
+    nova_fs_create
+    nova_fs_mkdir
+    nova_fs_delete
+    nova_fs_rename
+    nova_fs_write
+    nova_fs_read
+    nova_fs_size
+    nova_fs_exists
+    nova_fs_count
+    nova_fs_name
+    nova_get_arg

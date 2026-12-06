@@ -10,6 +10,7 @@
 #include "tasking.h"
 #include "win32.h"
 #include "wm.h"
+#include "ramfs.h"
 
 // Minimal PE32+ loader.  It maps sections into a heap block, applies base
 // relocations, resolves imports against the native API plus a small Win32
@@ -161,6 +162,25 @@ static void api_text(int id, const char* s, int x, int y, u32 color, int scale)
     GpuPopTarget();
 }
 
+// Blit an RGBA8888 buffer into a window surface at (x,y).  Pixels outside the
+// surface are clipped by GpuPixel.  Used by the Paint app for its canvas.
+static void api_blit(int id, const u32* src, int x, int y, int w, int h)
+{
+    int sw = 0, sh = 0;
+    u32* surface = api_surface(id, &sw, &sh);
+    if (!surface || !src) return;
+    GpuPushTarget(surface, sw, sh);
+    for (int yy = 0; yy < h; ++yy) {
+        if (y + yy < 0 || y + yy >= sh) continue;
+        const u32* row = src + (usize)yy * (usize)w;
+        for (int xx = 0; xx < w; ++xx) {
+            if (x + xx < 0 || x + xx >= sw) continue;
+            GpuPixel(x + xx, y + yy, row[xx]);
+        }
+    }
+    GpuPopTarget();
+}
+
 static unsigned api_win_width(int id)
 {
     int w = 0, h = 0;
@@ -174,6 +194,75 @@ static unsigned api_win_height(int id)
     api_surface(id, &w, &h);
     return (unsigned)h;
 }
+
+// Interactive app callbacks.  The Rust program passes function pointers into
+// its own (resident) PE image; the WM stores them and the shell dispatches
+// input on later frames.
+static bool api_app_callbacks(int id, AppDrawFn draw, AppKeyFn key, AppMouseFn mouse)
+{
+    return WmAppSetCallbacks(id, draw, key, mouse);
+}
+
+// Check whether a named app window already exists, and focus it if so.
+// Returns its window id, or -1.  Lets launchers avoid duplicate windows.
+static int api_app_find(const char* title)
+{
+    if (!title) return -1;
+    char buf[64];
+    usize n = 0;
+    while (n < sizeof(buf) - 1 && title[n]) { buf[n] = title[n]; ++n; }
+    buf[n] = 0;
+    int id = WmAppFindByTitle(buf);
+    if (id >= 0) WmFocus(id);
+    return id;
+}
+
+// --- Writable RAM file system --------------------------------------------
+static bool api_fs_create(const char* name) { return RamFsCreate(name, false); }
+static bool api_fs_mkdir(const char* name) { return RamFsCreateDir(name); }
+static bool api_fs_delete(const char* name) { return RamFsDelete(name); }
+static bool api_fs_rename(const char* from, const char* to) { return RamFsRename(from, to); }
+static bool api_fs_write(const char* name, const void* data, unsigned n, bool append)
+{
+    return RamFsWrite(name, data, n, append);
+}
+static unsigned api_fs_read(const char* name, void* out, unsigned cap)
+{
+    return RamFsRead(name, out, cap);
+}
+static unsigned api_fs_size(const char* name) { return RamFsFileSize(name); }
+static bool api_fs_exists(const char* name) { return RamFsExists(name); }
+static unsigned api_fs_count() { return (unsigned)RamFsCount(); }
+static bool api_fs_name(unsigned index, char* out, unsigned cap)
+{
+    if (!out || !cap || index >= (unsigned)RamFsCount()) return false;
+    const char* n = RamFsName((int)index);
+    unsigned i = 0;
+    for (; i + 1 < cap && n[i]; ++i) out[i] = n[i];
+    out[i] = 0;
+    return true;
+}
+
+// Launch argument: the shell sets this before running a PE so the file
+// manager can open a document in the matching app.
+static char g_launchArg[64] = "";
+static void api_set_arg(const char* s)
+{
+    g_launchArg[0] = 0;
+    if (!s) return;
+    unsigned i = 0;
+    for (; i + 1 < sizeof(g_launchArg) && s[i]; ++i) g_launchArg[i] = s[i];
+    g_launchArg[i] = 0;
+}
+static void api_get_arg(char* out, unsigned cap)
+{
+    if (!out || !cap) return;
+    unsigned i = 0;
+    for (; i + 1 < cap && g_launchArg[i]; ++i) out[i] = g_launchArg[i];
+    out[i] = 0;
+}
+
+void PeSetArg(const char* s) { api_set_arg(s); }
 
 static void* g_imageBase = nullptr;
 static char g_exeName[64] = "PROGRAM.EXE";
@@ -206,6 +295,20 @@ static const ApiEntry kApi[] = {
     { "nova_window_roundrect",reinterpret_cast<void (*)()>(api_roundrect) },
     { "nova_window_line",     reinterpret_cast<void (*)()>(api_line) },
     { "nova_window_text",     reinterpret_cast<void (*)()>(api_text) },
+    { "nova_window_blit",     reinterpret_cast<void (*)()>(api_blit) },
+    { "nova_app_callbacks",   reinterpret_cast<void (*)()>(api_app_callbacks) },
+    { "nova_app_find",        reinterpret_cast<void (*)()>(api_app_find) },
+    { "nova_fs_create",       reinterpret_cast<void (*)()>(api_fs_create) },
+    { "nova_fs_mkdir",        reinterpret_cast<void (*)()>(api_fs_mkdir) },
+    { "nova_fs_delete",       reinterpret_cast<void (*)()>(api_fs_delete) },
+    { "nova_fs_rename",       reinterpret_cast<void (*)()>(api_fs_rename) },
+    { "nova_fs_write",        reinterpret_cast<void (*)()>(api_fs_write) },
+    { "nova_fs_read",         reinterpret_cast<void (*)()>(api_fs_read) },
+    { "nova_fs_size",         reinterpret_cast<void (*)()>(api_fs_size) },
+    { "nova_fs_exists",       reinterpret_cast<void (*)()>(api_fs_exists) },
+    { "nova_fs_count",        reinterpret_cast<void (*)()>(api_fs_count) },
+    { "nova_fs_name",         reinterpret_cast<void (*)()>(api_fs_name) },
+    { "nova_get_arg",         reinterpret_cast<void (*)()>(api_get_arg) },
 };
 
 static u64 resolve_import(const char* name)

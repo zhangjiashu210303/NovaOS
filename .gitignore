@@ -2,6 +2,8 @@
 build/
 programs/build/
 programs/rustwei/target/
+programs/apps/*/target/
+programs/apps/*/*/target/
 esp/EFI/BOOT/BOOTX64.EFI
 *.obj
 *.lib
