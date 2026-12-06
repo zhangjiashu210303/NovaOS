@@ -1,0 +1,437 @@
+#include "gpu.h"
+#include "gpu_drv.h"
+#include "font16x32.h"
+#include "font8x16.h"
+
+static GpuModeInfo g_info{};
+static u32* g_fb = nullptr;
+static u32 g_stride = 0;
+static u32 g_nativeW = 0, g_nativeH = 0, g_nativePitch = 0;
+static u16 g_xmap[8192];
+static int g_clip_x = 0, g_clip_y = 0, g_clip_w = 0, g_clip_h = 0;
+static bool g_clip_on = false;
+static bool g_smallFont = false;
+
+void GpuSetSmallFont(bool on) { g_smallFont = on; }
+bool GpuSmallFont() { return g_smallFont; }
+
+bool GpuInit(u64 fb_phys, u32 width, u32 height, u32 pitch, u32 format, void* backbuffer,
+             u32 virtualWidth, u32 virtualHeight)
+{
+    if (!fb_phys || !backbuffer || !width || !height || !pitch)
+        return false;
+    if (!virtualWidth || !virtualHeight) {
+        virtualWidth = width;
+        virtualHeight = height;
+    }
+    g_nativeW = width;
+    g_nativeH = height;
+    g_nativePitch = pitch;
+    g_info.fb_phys = fb_phys;
+    g_info.width = virtualWidth;
+    g_info.height = virtualHeight;
+    g_info.pitch = virtualWidth * 4;
+    g_info.format = format;
+    g_info.bgr = (format == 1); // EFI_PIXEL_BLUE_GREEN_RED_RESERVED_8BIT
+    g_info.back = (u32*)backbuffer;
+    g_fb = (u32*)(usize)fb_phys;
+    g_stride = virtualWidth;
+    GpuResetClip();
+    return true;
+}
+
+u32 GpuColor(u8 r, u8 g, u8 b)
+{
+    if (g_info.bgr)
+        return ((u32)r << 16) | ((u32)g << 8) | b;
+    return ((u32)b << 16) | ((u32)g << 8) | r;
+}
+
+u32 GpuBlend(u32 dst, u32 src, u8 alpha)
+{
+    u32 dr = (dst >> 16) & 0xFF, dg = (dst >> 8) & 0xFF, db = dst & 0xFF;
+    u32 sr = (src >> 16) & 0xFF, sg = (src >> 8) & 0xFF, sb = src & 0xFF;
+    u32 r = (sr * alpha + dr * (255 - alpha)) / 255;
+    u32 g = (sg * alpha + dg * (255 - alpha)) / 255;
+    u32 b = (sb * alpha + db * (255 - alpha)) / 255;
+    return (r << 16) | (g << 8) | b;
+}
+
+void GpuSetClip(int x, int y, int w, int h)
+{
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 > (int)g_info.width) x2 = (int)g_info.width;
+    if (y2 > (int)g_info.height) y2 = (int)g_info.height;
+    if (x2 < x1) x2 = x1;
+    if (y2 < y1) y2 = y1;
+    g_clip_x = x1;
+    g_clip_y = y1;
+    g_clip_w = x2 - x1;
+    g_clip_h = y2 - y1;
+    g_clip_on = true;
+}
+
+void GpuResetClip()
+{
+    g_clip_x = 0;
+    g_clip_y = 0;
+    g_clip_w = (int)g_info.width;
+    g_clip_h = (int)g_info.height;
+    g_clip_on = false;
+}
+
+// Offscreen target stack: saves the drawing surface, dimensions and clip so
+// SDK programs can draw into their own window buffers with all Gpu primitives.
+struct TargetState {
+    u32* back;
+    u32  width, height;
+    u32  stride;
+    int  clipX, clipY, clipW, clipH;
+    bool clipOn;
+};
+static TargetState g_targetStack[8];
+static int g_targetDepth = 0;
+
+void GpuPushTarget(u32* surface, int width, int height)
+{
+    if (!surface || width <= 0 || height <= 0 || g_targetDepth >= 8)
+        return;
+    TargetState& s = g_targetStack[g_targetDepth++];
+    s.back = g_info.back;
+    s.width = g_info.width;
+    s.height = g_info.height;
+    s.stride = g_stride;
+    s.clipX = g_clip_x; s.clipY = g_clip_y;
+    s.clipW = g_clip_w; s.clipH = g_clip_h;
+    s.clipOn = g_clip_on;
+    g_info.back = surface;
+    g_info.width = (u32)width;
+    g_info.height = (u32)height;
+    g_stride = (u32)width;
+    GpuResetClip();
+}
+
+void GpuPopTarget()
+{
+    if (g_targetDepth <= 0)
+        return;
+    TargetState& s = g_targetStack[--g_targetDepth];
+    g_info.back = s.back;
+    g_info.width = s.width;
+    g_info.height = s.height;
+    g_stride = s.stride;
+    g_clip_x = s.clipX; g_clip_y = s.clipY;
+    g_clip_w = s.clipW; g_clip_h = s.clipH;
+    g_clip_on = s.clipOn;
+}
+
+void GpuPresent()
+{
+    if (g_nativeW == g_info.width && g_nativeH == g_info.height) {
+        memcpy((void*)(usize)g_info.fb_phys, g_info.back,
+               (usize)g_nativePitch * g_nativeH);
+        GpuDriverPresentFrame();
+        return;
+    }
+
+    // Scale the logical (UI) surface into the real framebuffer, preserving the
+    // aspect ratio and centring it with black bars.  Works for both up-scaling
+    // (2K/4K) and down-scaling (small panels), so the whole desktop is always
+    // visible no matter which firmware mode we ended up with.
+    const u32 lw = g_info.width, lh = g_info.height;
+    u32 destW, destH;
+    u64 byWidthH = (u64)g_nativeW * lh / lw;
+    if (byWidthH <= g_nativeH) {
+        destW = g_nativeW;
+        destH = (u32)byWidthH;
+    } else {
+        destH = g_nativeH;
+        destW = (u32)((u64)g_nativeH * lw / lh);
+    }
+    if (destW > g_nativeW) destW = g_nativeW;
+    if (destH > g_nativeH) destH = g_nativeH;
+    const u32 offX = (g_nativeW - destW) / 2;
+    const u32 offY = (g_nativeH - destH) / 2;
+
+    // Precompute the horizontal source mapping once per frame.
+    for (u32 x = 0; x < g_nativeW && x < 8192; ++x) {
+        if (x < offX || x >= offX + destW)
+            g_xmap[x] = 0xFFFF;
+        else
+            g_xmap[x] = (u16)((u64)(x - offX) * lw / destW);
+    }
+
+    u32* src = g_info.back;
+    u8* dst = (u8*)(usize)g_info.fb_phys;
+    for (u32 y = 0; y < g_nativeH; ++y) {
+        u32* drow = (u32*)(dst + (usize)y * g_nativePitch);
+        if (y < offY || y >= offY + destH) {
+            for (u32 x = 0; x < g_nativeW; ++x)
+                drow[x] = 0;
+            continue;
+        }
+        u32 sy = (u32)((u64)(y - offY) * lh / destH);
+        const u32* srow = src + (usize)sy * g_stride;
+        u32 x = 0;
+        for (; x < offX && x < g_nativeW; ++x)
+            drow[x] = 0;
+        for (; x < offX + destW && x < g_nativeW; ++x)
+            drow[x] = srow[g_xmap[x]];
+        for (; x < g_nativeW; ++x)
+            drow[x] = 0;
+    }
+    GpuDriverPresentFrame();
+}
+
+void GpuPresentRect(int x, int y, int w, int h)
+{
+    // Dirty-rectangle present used by the cursor fast path.  Only valid when
+    // the UI surface maps 1:1 onto the native framebuffer.
+    if (g_nativeW != g_info.width || g_nativeH != g_info.height) {
+        GpuPresent();
+        return;
+    }
+    if (w <= 0 || h <= 0)
+        return;
+    int x1 = x < 0 ? 0 : x;
+    int y1 = y < 0 ? 0 : y;
+    int x2 = x + w; if (x2 > (int)g_info.width) x2 = (int)g_info.width;
+    int y2 = y + h; if (y2 > (int)g_info.height) y2 = (int)g_info.height;
+    if (x2 <= x1 || y2 <= y1)
+        return;
+    u8* dst = (u8*)(usize)g_info.fb_phys;
+    const u32* src = g_info.back;
+    usize rowBytes = (usize)(x2 - x1) * 4;
+    for (int yy = y1; yy < y2; ++yy)
+        memcpy(dst + (usize)yy * g_nativePitch + (usize)x1 * 4,
+               src + (usize)yy * g_stride + x1, rowBytes);
+    GpuDriverPresentFrame();
+}
+
+void GpuClear(u32 color)
+{
+    memset32(g_info.back, color, (usize)g_stride * g_info.height);
+}
+
+void GpuPixel(int x, int y, u32 color)
+{
+    if (x < g_clip_x || y < g_clip_y || x >= g_clip_x + g_clip_w || y >= g_clip_y + g_clip_h)
+        return;
+    g_info.back[(usize)y * g_stride + (usize)x] = color;
+}
+
+void GpuFillRect(int x, int y, int w, int h, u32 color)
+{
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    if (x2 <= x1 || y2 <= y1) return;
+    for (int yy = y1; yy < y2; ++yy)
+        memset32(g_info.back + (usize)yy * g_stride + x1, color, (usize)(x2 - x1));
+}
+
+void GpuFillRectAlpha(int x, int y, int w, int h, u32 color, u8 alpha)
+{
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    if (x2 <= x1 || y2 <= y1) return;
+    for (int yy = y1; yy < y2; ++yy) {
+        u32* row = g_info.back + (usize)yy * g_stride;
+        for (int xx = x1; xx < x2; ++xx)
+            row[xx] = GpuBlend(row[xx], color, alpha);
+    }
+}
+
+void GpuDrawRect(int x, int y, int w, int h, u32 color, int thickness)
+{
+    if (thickness < 1) thickness = 1;
+    GpuFillRect(x, y, w, thickness, color);
+    GpuFillRect(x, y + h - thickness, w, thickness, color);
+    GpuFillRect(x, y, thickness, h, color);
+    GpuFillRect(x + w - thickness, y, thickness, h, color);
+}
+
+void GpuDrawLine(int x0, int y0, int x1, int y1, u32 color)
+{
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = y1 > y0 ? y0 - y1 : y1 - y0;
+    int sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        GpuPixel(x0, y0, color);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+void GpuDrawLineWidth(int x0, int y0, int x1, int y1, u32 color, int width)
+{
+    if (width <= 1) {
+        GpuDrawLine(x0, y0, x1, y1, color);
+        return;
+    }
+    int r = width / 2;
+    for (int oy = -r; oy <= r; ++oy)
+        for (int ox = -r; ox <= r; ++ox)
+            GpuDrawLine(x0 + ox, y0 + oy, x1 + ox, y1 + oy, color);
+}
+
+void GpuFillCircle(int cx, int cy, int radius, u32 color)
+{
+    int x = radius;
+    int y = 0;
+    int err = 1 - x;
+    while (x >= y) {
+        GpuFillRect(cx - x, cy + y, 2 * x + 1, 1, color);
+        GpuFillRect(cx - x, cy - y, 2 * x + 1, 1, color);
+        GpuFillRect(cx - y, cy + x, 2 * y + 1, 1, color);
+        GpuFillRect(cx - y, cy - x, 2 * y + 1, 1, color);
+        ++y;
+        if (err < 0) err += 2 * y + 1;
+        else { --x; err += 2 * (y - x) + 1; }
+    }
+}
+
+void GpuFillRoundRect(int x, int y, int w, int h, int radius, u32 color)
+{
+    if (radius <= 0) {
+        GpuFillRect(x, y, w, h, color);
+        return;
+    }
+    if (radius > w / 2) radius = w / 2;
+    if (radius > h / 2) radius = h / 2;
+    GpuFillRect(x + radius, y, w - 2 * radius, h, color);
+    GpuFillRect(x, y + radius, radius, h - 2 * radius, color);
+    GpuFillRect(x + w - radius, y + radius, radius, h - 2 * radius, color);
+    GpuFillCircle(x + radius, y + radius, radius, color);
+    GpuFillCircle(x + w - radius - 1, y + radius, radius, color);
+    GpuFillCircle(x + radius, y + h - radius - 1, radius, color);
+    GpuFillCircle(x + w - radius - 1, y + h - radius - 1, radius, color);
+}
+
+void GpuGradientV(int x, int y, int w, int h, u32 top, u32 bottom)
+{
+    if (h <= 0) return;
+    for (int i = 0; i < h; ++i) {
+        u8 a = (u8)((i * 255) / (h > 1 ? h - 1 : 1));
+        u32 c = GpuBlend(top, bottom, a);
+        GpuFillRect(x, y + i, w, 1, c);
+    }
+}
+
+void GpuDrawChar(char c, int x, int y, u32 color, int scale)
+{
+    if (scale < 1) scale = 1;
+    if ((unsigned char)c < 32 || (unsigned char)c > 126)
+        c = '?';
+    const u16* glyph = g_font16x32[(unsigned char)c - 32];
+
+    if (g_smallFont) {
+        // Native 8x16 glyphs rasterised at their final size: no subsampling,
+        // so small panels (1024x768, 1366x768) stay crisp like a real OS.
+        const u8* small = g_font8x16[(unsigned char)c - 32];
+        for (int row = 0; row < 16; ++row) {
+            u8 bits = small[row];
+            if (!bits) continue;
+            for (int col = 0; col < 8; ++col) {
+                if (bits & (1 << (7 - col)))
+                    GpuFillRect(x + col * scale, y + row * scale, scale, scale, color);
+            }
+        }
+        return;
+    }
+
+    if (scale == 1) {
+        for (int row = 0; row < 32; ++row) {
+            u16 bits = glyph[row];
+            if (!bits) continue;
+            for (int col = 0; col < 16; ++col)
+                if (bits & (1 << (15 - col)))
+                    GpuPixel(x + col, y + row, color);
+        }
+        return;
+    }
+    for (int row = 0; row < 32; ++row) {
+        u16 bits = glyph[row];
+        if (!bits) continue;
+        for (int col = 0; col < 16; ++col) {
+            if (bits & (1 << (15 - col)))
+                GpuFillRect(x + col * scale, y + row * scale, scale, scale, color);
+        }
+    }
+}
+
+void GpuDrawText(const char* text, int x, int y, u32 color, int scale)
+{
+    if (!text) return;
+    if (scale < 1) scale = 1;
+    const int cw = (g_smallFont ? 8 : 16) * scale;
+    const int ch = (g_smallFont ? 16 : 32) * scale;
+    int cx = x;
+    while (*text) {
+        char c = *text++;
+        if (c == '\n') {
+            cx = x;
+            y += ch;
+            continue;
+        }
+        if (c == '\r') {
+            cx = x;
+            continue;
+        }
+        if (c == '\t') {
+            cx += 4 * cw;
+            continue;
+        }
+        GpuDrawChar(c, cx, y, color, scale);
+        cx += cw;
+    }
+}
+
+void GpuDrawTextShadow(const char* text, int x, int y, u32 color, u32 shadow, int scale)
+{
+    GpuDrawText(text, x + scale, y + scale, shadow, scale);
+    GpuDrawText(text, x, y, color, scale);
+}
+
+int GpuTextWidth(const char* text, int scale)
+{
+    if (!text) return 0;
+    if (scale < 1) scale = 1;
+    const int cw = (g_smallFont ? 8 : 16) * scale;
+    int maxw = 0, w = 0;
+    while (*text) {
+        if (*text == '\n') {
+            if (w > maxw) maxw = w;
+            w = 0;
+        } else if (*text != '\r') {
+            w += cw;
+        }
+        ++text;
+    }
+    return w > maxw ? w : maxw;
+}
+
+int GpuTextHeight(int scale)
+{
+    if (scale < 1) scale = 1;
+    return (g_smallFont ? 16 : 32) * scale;
+}
+
+u32 GpuWidth() { return g_info.width; }
+u32 GpuHeight() { return g_info.height; }
+u32 GpuPitch() { return g_info.pitch; }
+u32 GpuNativeWidth() { return g_nativeW; }
+u32 GpuNativeHeight() { return g_nativeH; }
+u64 GpuFbPhys() { return g_info.fb_phys; }
+const GpuModeInfo& GpuInfo() { return g_info; }

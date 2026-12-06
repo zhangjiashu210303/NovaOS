@@ -1,0 +1,63 @@
+#pragma once
+
+#include "types.h"
+
+// Window kinds double as taskbar identities.
+enum WmKind {
+    WM_TERMINAL = 0,
+    WM_3D       = 1,
+    WM_SYSTEM   = 2,
+    WM_BROWSER  = 3,
+    WM_WIFI     = 4,
+    WM_APP      = 5,
+    WM_KIND_COUNT = 6,
+};
+
+static const int WM_MAX_WINDOWS = 16;
+
+struct WmWindow {
+    bool  used;
+    bool  minimized;
+    bool  maximized;
+    int   kind;
+    int   z;                         // higher = closer to the viewer
+    int   x, y, w, h;                // current rectangle
+    int   rx, ry, rw, rh;            // rectangle before maximize
+    char  title[64];
+};
+
+// Layout constants shared with the shell taskbar painting code.
+int  WmTaskbarHeight();
+int  WmTitleHeight();
+
+void WmInit(int screenW, int screenH);
+int  WmCreate(int kind, const char* title, int x, int y, int w, int h);
+void WmOpen(int kind);                       // un-minimise / create default
+void WmClose(int kind);                      // hide a built-in window
+void WmFocus(int index);
+int  WmFront();                              // topmost visible window, -1 if none
+int  WmIndexByKind(int kind);
+WmWindow* WmAt(int index);
+int  WmCount();
+
+// Returns true when the mouse event changed window state and a full repaint
+// (or a new cursor underlay) is required.
+bool WmMouse(int mx, int my, u8 buttons, u8 prevButtons);
+
+// Paint every visible window, back to front.  `paint` draws the content area
+// of built-in windows; app windows are blitted from their own surface.
+typedef void (*WmPaintFn)(int kind, int x, int y, int w, int h, int mx, int my);
+void WmDrawAll(int mx, int my, WmPaintFn paint);
+
+// Called when a click lands inside a window's client area (after focus).
+typedef void (*WmContentClickFn)(int kind, int mx, int my);
+void WmSetContentClick(WmContentClickFn fn);
+
+// Draw the wallpaper scaled from the embedded RGB565 reference image.
+void WmDrawWallpaper(int w, int h);
+
+// Native SDK surface support (used by the nova_window_* API).
+int  WmAppCreate(const char* title, int x, int y, int w, int h);
+u32* WmAppSurface(int index, int* w, int* h);
+void WmAppDirty(int index);
+void WmAppClose(int index);

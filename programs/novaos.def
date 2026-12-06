@@ -1,0 +1,21 @@
+LIBRARY NOVAOS.DLL
+EXPORTS
+    nova_print
+    nova_print_int
+    nova_ticks
+    nova_alloc
+    nova_width
+    nova_height
+    nova_beep
+    nova_exit
+    nova_color
+    nova_window_create
+    nova_window_close
+    nova_window_present
+    nova_window_width
+    nova_window_height
+    nova_window_fill
+    nova_window_rect
+    nova_window_roundrect
+    nova_window_line
+    nova_window_text

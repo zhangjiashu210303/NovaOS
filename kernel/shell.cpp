@@ -1,0 +1,1214 @@
+#include "shell.h"
+#include "gpu.h"
+#include "gpu_drv.h"
+#include "fs.h"
+#include "keyboard.h"
+#include "mouse.h"
+#include "tasking.h"
+#include "heap.h"
+#include "ntfs.h"
+#include "pe.h"
+#include "audio.h"
+#include "ata.h"
+#include "idt.h"
+#include "power.h"
+#include "gfx3d.h"
+#include "format.h"
+#include "serial.h"
+#include "sysmem.h"
+#include "wm.h"
+#include "wifi.h"
+
+static const int MAX_LINES = 64;
+static const int LINE_CHARS = 128;
+static char g_lines[MAX_LINES][LINE_CHARS];
+static int g_lineCount = 0;
+static char g_input[128];
+static int g_inputLen = 0;
+static u64 g_lastDraw = 0;
+static u64 g_commandCount = 0;
+static int g_browserScroll = 0;
+static void wifi_content_click(int kind, int mx, int my);
+static u8 g_prevButtons = 0;
+static int g_mx = 960, g_my = 540;
+
+static void append_line(const char* s)
+{
+    if (g_lineCount < MAX_LINES) {
+        strcpy(g_lines[g_lineCount++], s);
+        return;
+    }
+    for (int i = 1; i < MAX_LINES; ++i)
+        for (int c = 0; c < LINE_CHARS; ++c)
+            g_lines[i - 1][c] = g_lines[i][c];
+    strcpy(g_lines[MAX_LINES - 1], s);
+}
+
+static void emit(const char* s)
+{
+    if (!s)
+        return;
+    const char* start = s;
+    while (*s) {
+        if (*s == '\n') {
+            usize n = (usize)(s - start);
+            if (n >= LINE_CHARS)
+                n = LINE_CHARS - 1;
+            char line[LINE_CHARS];
+            memcpy(line, start, n);
+            line[n] = 0;
+            append_line(line);
+            start = s + 1;
+        }
+        ++s;
+    }
+    if (*start)
+        append_line(start);
+}
+
+void ShellPrint(const char* fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    format_va(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    emit(buf);
+    serial_puts(buf);
+}
+
+static void cpu_brand(char* out)
+{
+    CpuIdResult r;
+    cpuid_ex(0x80000000, 0, &r);
+    if (r.eax < 0x80000004u) {
+        cpuid_ex(0, 0, &r);
+        format(out, 48, "CPUID vendor %c%c%c%c", (char)(r.ebx & 0xFF),
+               (char)((r.ebx >> 8) & 0xFF), (char)((r.ebx >> 16) & 0xFF),
+               (char)((r.ebx >> 24) & 0xFF));
+        return;
+    }
+    char* p = out;
+    for (u32 leaf = 0x80000002; leaf <= 0x80000004; ++leaf) {
+        cpuid_ex(leaf, 0, &r);
+        u32 words[4] = { r.eax, r.ebx, r.ecx, r.edx };
+        for (int w = 0; w < 4; ++w)
+            for (int b = 0; b < 4; ++b) {
+                char c = (char)((words[w] >> (8 * b)) & 0xFF);
+                if (c)
+                    *p++ = c;
+            }
+    }
+    *p = 0;
+}
+
+static void cmd_help()
+{
+    emit("Commands:\n"
+         "  help          this list\n"
+         "  ls            list files (NTFS or boot ESP)\n"
+         "  cat <file>    print a file\n"
+         "  ntfsinfo      file system information\n"
+         "  sysinfo       CPU / memory / GPU / audio\n"
+         "  gpu           GPU driver and mode details\n"
+         "  modes         list firmware GOP modes\n"
+         "  tasks         task monitor\n"
+         "  beep [hz]     play a tone on AC97\n"
+         "  run <file>    run a .EXE (PE64) or .CMD script\n"
+         "  cmd <file>    run a .CMD/.BAT batch script\n"
+         "  3d            open the 3D viewport\n"
+         "  gui           open the terminal view\n"
+         "  sys           open the system view\n"
+         "  web           open the browser view\n"
+         "  wifi          show Wi-Fi status\n"
+         "  wifi scan     rescan access points\n"
+         "  wifi list     list available networks\n"
+         "  wifi info     show PCI adapter details\n"
+         "  wifi connect <ssid>   associate with an AP\n"
+         "  wifi disconnect       leave the current AP\n"
+         "  poweroff      ACPI shutdown\n"
+         "  reboot        reset the machine\n"
+         "  clear         clear terminal\n");
+}
+
+static void cmd_gpu()
+{
+    ShellPrint("Driver    : %s\n", GpuDriverName());
+    ShellPrint("Mode      : native %ux%u, UI %ux%u\n",
+               GpuNativeWidth(), GpuNativeHeight(), GpuWidth(), GpuHeight());
+    ShellPrint("Framebuffer: %p\n", (void*)(usize)GpuFbPhys());
+    ShellPrint("Config    : GPU.CFG on NTFS or boot ESP (native PCI driver)\n");
+}
+
+static void cmd_sysinfo()
+{
+    char cpu[96];
+    cpu_brand(cpu);
+    ShellPrint("CPU       : %s\n", cpu);
+    ShellPrint("Memory    : %u MB total, %u / %u KB heap used\n",
+               SystemMemoryMb(), (u32)(HeapUsed() / 1024),
+               (u32)(HeapCapacity() / 1024));
+    ShellPrint("GPU       : %s, native %ux%u, UI %ux%u\n",
+               GpuDriverName(), GpuNativeWidth(), GpuNativeHeight(),
+               GpuWidth(), GpuHeight());
+    ShellPrint("Sound     : %s\n", AudioReady() ? AudioDeviceName() : "none");
+    ShellPrint("Storage   : %s\n", AtaDriveModel());
+    ShellPrint("File system: %s\n", FsSource());
+    ShellPrint("Scheduler : %d tasks, %llu ticks\n", TaskCount(),
+               (unsigned long long)TimerTicks());
+}
+
+static void run_command(const char* line);
+static void run_exec(const char* spec);
+
+static void run_command(const char* line)
+{
+    ++g_commandCount;
+    char cmd[32] = { 0 };
+    int i = 0;
+    while (line[i] && line[i] != ' ' && i < 31) {
+        cmd[i] = line[i];
+        ++i;
+    }
+    while (line[i] == ' ')
+        ++i;
+    const char* arg = line + i;
+
+    if (!cmd[0])
+        return;
+    if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0)
+        cmd_help();
+    else if (strcmp(cmd, "ls") == 0) {
+        char out[2048];
+        FsList(out, sizeof(out));
+        emit(out);
+    } else if (strcmp(cmd, "cat") == 0) {
+        char out[4096];
+        usize n = FsReadFile(arg, out, sizeof(out));
+        if (n)
+            emit(out);
+        else
+            ShellPrint("cat: cannot read '%s'\n", arg);
+    } else if (strcmp(cmd, "ntfsinfo") == 0) {
+        char out[1024];
+        if (NtfsReady())
+            NtfsInfo(out, sizeof(out));
+        else
+            FsList(out, sizeof(out));
+        emit(out);
+    } else if (strcmp(cmd, "sysinfo") == 0)
+        cmd_sysinfo();
+    else if (strcmp(cmd, "gpu") == 0)
+        cmd_gpu();
+    else if (strcmp(cmd, "modes") == 0) {
+        ShellPrint("GOP modes (chosen = %d):\n", GopModeChosen());
+        for (int i = 0; i < GopModeCount(); ++i) {
+            u32 mw = 0, mh = 0, mf = 0;
+            GopModeAt(i, &mw, &mh, &mf);
+            ShellPrint("  %s%2d: %ux%u fmt=%u\n",
+                       i == GopModeChosen() ? "*" : " ", i, mw, mh, mf);
+        }
+        if (GopModeCount() == 0)
+            ShellPrint("  (no firmware mode list; native driver)\n");
+    }
+    else if (strcmp(cmd, "tasks") == 0) {
+        char out[1024];
+        SchedulerDump(out, sizeof(out));
+        emit(out);
+    } else if (strcmp(cmd, "beep") == 0) {
+        u32 hz = 440;
+        if (arg[0]) {
+            u32 v = 0;
+            while (*arg >= '0' && *arg <= '9')
+                v = v * 10 + (u32)(*arg++ - '0');
+            if (v)
+                hz = v;
+        }
+        AudioBeep(hz, 300);
+        ShellPrint("AC97 tone: %u Hz\n", hz);
+    }     else if (strcmp(cmd, "3d") == 0)
+        WmOpen(WM_3D);
+    else if (strcmp(cmd, "gui") == 0 || strcmp(cmd, "term") == 0)
+        WmOpen(WM_TERMINAL);
+    else if (strcmp(cmd, "sys") == 0)
+        WmOpen(WM_SYSTEM);
+    else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0)
+        WmOpen(WM_BROWSER);
+    else if (strcmp(cmd, "desktop") == 0)
+        WmClose(WmFront() >= 0 ? WmAt(WmFront())->kind : WM_TERMINAL);
+    else if (strcmp(cmd, "wifi") == 0) {
+        if (strcmp(arg, "scan") == 0) {
+            int n = WifiScan();
+            ShellPrint("Wi-Fi: %d networks found\n", n);
+        } else if (strcmp(arg, "info") == 0) {
+            int nd = WifiDeviceCount();
+            ShellPrint("Wi-Fi adapters: %d\n", nd);
+            for (int i = 0; i < nd; ++i) {
+                const WifiDevice* d = WifiDeviceAt(i);
+                ShellPrint("  %s [%04x:%04x] %02x:%02x.%d class=%06x\n",
+                           d->name, (u32)d->vendor, (u32)d->device,
+                           (u32)d->bus, (u32)d->slot, (u32)d->func,
+                           (u32)d->classCode);
+                ShellPrint("    MMIO=%p IRQ=%u %s\n",
+                           (void*)(usize)d->mmioBase, (u32)d->irqLine,
+                           d->enabled ? "ENABLED" : "DISABLED");
+            }
+            if (!nd)
+                ShellPrint("  none (QEMU demo mode; no wireless PCI card)\n");
+        } else if (strcmp(arg, "list") == 0) {
+            int n = WifiNetworkCount();
+            ShellPrint("Wi-Fi: %d networks\n", n);
+            for (int i = 0; i < n; ++i) {
+                const WifiNetwork* net = WifiNetworkAt(i);
+                ShellPrint("  %c %-20s ch%-3d %s %d/4\n",
+                           net->connected ? '*' : ' ', net->ssid,
+                           net->channel, net->secured ? "WPA" : "OPEN",
+                           net->signal);
+            }
+        } else if (strncmp(arg, "connect", 7) == 0 &&
+                   (arg[7] == 0 || arg[7] == ' ')) {
+            const char* ssid = arg + 7;
+            while (*ssid == ' ') ++ssid;
+            if (!*ssid)
+                ShellPrint("usage: wifi connect <ssid>\n");
+            else if (WifiConnect(ssid, nullptr))
+                ShellPrint("Wi-Fi: connected to '%s'\n", ssid);
+            else
+                ShellPrint("Wi-Fi: network '%s' not found\n", ssid);
+        } else if (strcmp(arg, "disconnect") == 0) {
+            WifiDisconnect();
+            ShellPrint("Wi-Fi: disconnected\n");
+        } else {
+            char status[256];
+            WifiStatusText(status, sizeof(status));
+            ShellPrint("Wi-Fi: %s\n", status);
+            if (WifiIsConnected())
+                ShellPrint("  SSID %s, signal %d/4\n", WifiCurrentSsid(),
+                           WifiSignalBars());
+            else
+                ShellPrint("  Use 'wifi scan' and 'wifi list' to find networks.\n");
+        }
+    }
+    else if (strcmp(cmd, "poweroff") == 0 || strcmp(cmd, "shutdown") == 0)
+        PowerShutdown();
+    else if (strcmp(cmd, "reboot") == 0)
+        PowerReboot();
+    else if (strcmp(cmd, "clear") == 0)
+        g_lineCount = 0;
+    else if (strcmp(cmd, "echo") == 0)
+        emit(arg);
+    else if (strcmp(cmd, "time") == 0)
+        ShellPrint("uptime: %llu ticks (%u.%u s)\n",
+                   (unsigned long long)TimerTicks(), (u32)(TimerTicks() / 100), (u32)(TimerTicks() % 100));
+    else if (strcmp(cmd, "run") == 0 || strcmp(cmd, "exec") == 0)
+        run_exec(arg);
+    else if (strcmp(cmd, "cmd") == 0 || strcmp(cmd, "batch") == 0) {
+        if (arg[0])
+            run_exec(arg);
+        else
+            emit("usage: cmd <file.cmd> [args]   run <file.exe|file.cmd>\n");
+    }
+    else
+        ShellPrint("%s: command not found. Type 'help'.\n", cmd);
+}
+
+// ---------------------------------------------------------------------------
+// Batch (.CMD) interpreter and PE program launcher
+// ---------------------------------------------------------------------------
+static char lower_ascii(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+
+static bool ends_with_ci(const char* s, const char* suffix)
+{
+    usize n = strlen(s), m = strlen(suffix);
+    if (m > n)
+        return false;
+    for (usize i = 0; i < m; ++i)
+        if (lower_ascii(s[n - m + i]) != lower_ascii(suffix[i]))
+            return false;
+    return true;
+}
+
+static bool starts_with_ci(const char* s, const char* pre)
+{
+    while (*pre) {
+        if (lower_ascii(*s) != lower_ascii(*pre))
+            return false;
+        ++s;
+        ++pre;
+    }
+    return true;
+}
+
+static bool word_is(const char* s, const char* w)
+{
+    if (!starts_with_ci(s, w))
+        return false;
+    char c = s[strlen(w)];
+    return c == 0 || c == ' ' || c == '\t';
+}
+
+static void batch_expand(const char* src, char* dst, usize cap, char** argv, int argc)
+{
+    usize o = 0;
+    while (*src && o + 1 < cap) {
+        if (*src == '%') {
+            char c = src[1];
+            if (c == '*') {
+                for (int a = 1; a < argc && o + 1 < cap; ++a) {
+                    if (a > 1 && o + 1 < cap)
+                        dst[o++] = ' ';
+                    const char* s = argv[a];
+                    while (*s && o + 1 < cap)
+                        dst[o++] = *s++;
+                }
+                src += 2;
+                continue;
+            }
+            if (c >= '0' && c <= '9') {
+                int idx = c - '0';
+                if (idx < argc) {
+                    const char* s = argv[idx];
+                    while (*s && o + 1 < cap)
+                        dst[o++] = *s++;
+                }
+                src += 2;
+                continue;
+            }
+            if (c == '%') {
+                dst[o++] = '%';
+                src += 2;
+                continue;
+            }
+        }
+        dst[o++] = *src++;
+    }
+    dst[o] = 0;
+}
+
+static int g_batchDepth = 0;
+static char g_batchBuf[2][16384];
+
+static void run_batch_file(const char* path, const char* argstr);
+
+static void run_exec(const char* spec)
+{
+    if (!spec || !spec[0]) {
+        emit("usage: run <file.exe|file.cmd> [args]\n");
+        return;
+    }
+    char path[64];
+    int i = 0;
+    while (spec[i] && spec[i] != ' ' && i < 63) {
+        path[i] = spec[i];
+        ++i;
+    }
+    path[i] = 0;
+    while (spec[i] == ' ')
+        ++i;
+    const char* args = spec + i;
+
+    if (ends_with_ci(path, ".EXE")) {
+        PeRunFile(path);
+        return;
+    }
+    if (ends_with_ci(path, ".CMD") || ends_with_ci(path, ".BAT")) {
+        run_batch_file(path, args);
+        return;
+    }
+
+    // Unknown extension: sniff the MZ signature, otherwise treat as a script.
+    if (FsFileSize(path) >= 2) {
+        u8 sig[2];
+        if (FsReadFile(path, (char*)sig, sizeof(sig)) >= 2 && sig[0] == 'M' && sig[1] == 'Z') {
+            PeRunFile(path);
+            return;
+        }
+    }
+    run_batch_file(path, args);
+}
+
+static void run_batch_file(const char* path, const char* argstr)
+{
+    if (g_batchDepth >= 2) {
+        emit("cmd: nesting too deep\n");
+        return;
+    }
+    usize size = FsFileSize(path);
+    if (!size) {
+        ShellPrint("cmd: '%s' not found or empty\n", path);
+        return;
+    }
+    if (size >= sizeof(g_batchBuf[0])) {
+        ShellPrint("cmd: '%s' is too large\n", path);
+        return;
+    }
+    char* buf = g_batchBuf[g_batchDepth];
+    usize got = FsReadFile(path, buf, sizeof(g_batchBuf[0]));
+    if (!got) {
+        ShellPrint("cmd: cannot read '%s'\n", path);
+        return;
+    }
+    buf[got] = 0;
+
+    // argv[0] = script path, then split the argument string.
+    char* argv[16];
+    int argc = 0;
+    argv[argc++] = (char*)path;
+    char argcopy[160];
+    strncpy(argcopy, argstr ? argstr : "", sizeof(argcopy) - 1);
+    argcopy[sizeof(argcopy) - 1] = 0;
+    char* q = argcopy;
+    while (*q && argc < 16) {
+        while (*q == ' ')
+            ++q;
+        if (!*q)
+            break;
+        argv[argc++] = q;
+        while (*q && *q != ' ')
+            ++q;
+        if (*q)
+            *q++ = 0;
+    }
+
+    // Split the script into lines in place.
+    char* lines[256];
+    int lineCount = 0;
+    for (char* p = buf; *p && lineCount < 256;) {
+        lines[lineCount++] = p;
+        while (*p && *p != '\n')
+            ++p;
+        if (*p == '\n') {
+            *p = 0;
+            ++p;
+        }
+    }
+
+    ++g_batchDepth;
+    ShellPrint("cmd: running '%s'\n", path);
+    bool echo = true;
+    int pc = 0;
+    while (pc < lineCount) {
+        char* raw = lines[pc];
+        usize len = strlen(raw);
+        while (len && (raw[len - 1] == '\r' || raw[len - 1] == ' ' || raw[len - 1] == '\t'))
+            raw[--len] = 0;
+        char* line = raw;
+        while (*line == ' ' || *line == '\t')
+            ++line;
+
+        bool suppress = false;
+        if (*line == '@') {
+            suppress = true;
+            ++line;
+        }
+        if (!*line) {
+            ++pc;
+            continue;
+        }
+        if (word_is(line, "rem")) {
+            ++pc;
+            continue;
+        }
+        if (line[0] == ':') {
+            ++pc;                       // label (single or double colon)
+            continue;
+        }
+
+        if (starts_with_ci(line, "echo") &&
+            (line[4] == 0 || line[4] == ' ' || line[4] == '\t' ||
+             line[4] == '.' || line[4] == ':' || line[4] == ';' || line[4] == ',')) {
+            const char* rest = line + 4;
+            if (*rest == '.' || *rest == ':' || *rest == ';' || *rest == ',')
+                ++rest;                 // "echo." prints a blank line
+            while (*rest == ' ' || *rest == '\t')
+                ++rest;
+            if (starts_with_ci(rest, "off") && (rest[3] == 0 || rest[3] == ' ')) {
+                echo = false;
+                ++pc;
+                continue;
+            }
+            if (starts_with_ci(rest, "on") && (rest[2] == 0 || rest[2] == ' ')) {
+                echo = true;
+                ++pc;
+                continue;
+            }
+            char exp[256];
+            batch_expand(rest, exp, sizeof(exp), argv, argc);
+            ShellPrint("%s\n", exp);
+            ++pc;
+            continue;
+        }
+
+        if (word_is(line, "exit") || starts_with_ci(line, "exit /b"))
+            break;
+
+        if (word_is(line, "goto")) {
+            const char* lab = line + 4;
+            while (*lab == ' ' || *lab == '\t')
+                ++lab;
+            if (*lab == ':')
+                ++lab;
+            int found = -1;
+            for (int k = 0; k < lineCount; ++k) {
+                char* l = lines[k];
+                while (*l == ' ' || *l == '\t')
+                    ++l;
+                if (*l != ':')
+                    continue;
+                ++l;
+                if (*l == ':')
+                    continue;
+                if (strcmp(l, lab) == 0) {
+                    found = k;
+                    break;
+                }
+            }
+            if (found < 0) {
+                ShellPrint("cmd: label '%s' not found\n", lab);
+                break;
+            }
+            pc = found;
+            continue;
+        }
+
+        char exp[256];
+        batch_expand(line, exp, sizeof(exp), argv, argc);
+        if (echo && !suppress)
+            ShellPrint("nova> %s\n", exp);
+        run_command(exp);
+        ++pc;
+    }
+    --g_batchDepth;
+    ShellPrint("cmd: '%s' finished\n", path);
+}
+
+void ShellInit()
+{
+    g_lineCount = 0;
+    g_inputLen = 0;
+    g_lastDraw = 0;
+    g_commandCount = 0;
+    WmInit((int)GpuWidth(), (int)GpuHeight());
+    WifiInit();
+    WmSetContentClick(wifi_content_click);
+    emit("NovaOS 64  --  NASM + MSVC + QEMU\n");
+    emit("GUI desktop online. Click the taskbar icons or type 'help'.\n");
+    emit("Drag title bars to move windows; drag edges to resize.\n");
+}
+
+// ---------------------------------------------------------------------------
+// Desktop layout
+// ---------------------------------------------------------------------------
+static int g_lw = 0, g_lh = 0;
+static int g_fontH = 32, g_fontW = 16, g_lineH = 36, g_pad = 20;
+static bool g_compact = false;
+static u32* g_bg = nullptr;
+static u32 g_bgW = 0, g_bgH = 0;
+
+static void layout_init()
+{
+    g_lw = (int)GpuWidth();
+    g_lh = (int)GpuHeight();
+    g_compact = (g_lw < 1440);
+    GpuSetSmallFont(g_compact);
+    g_fontH = GpuTextHeight(1);
+    g_fontW = GpuTextWidth("M", 1);
+    g_pad = g_compact ? 10 : 20;
+    g_lineH = g_fontH + 4;
+}
+
+// ---------------------------------------------------------------------------
+// Window content renderers.  Each receives its window's client rectangle.
+// ---------------------------------------------------------------------------
+static void draw_terminal(int x, int y, int w, int h)
+{
+    int textX = x + g_pad + 4;
+    int textY = y + g_pad + 2;
+    int inputH = g_fontH + (g_compact ? 12 : 16);
+    GpuSetClip(x + 2, y + 2, w - 4, h - 4);
+    int visible = (h - inputH - g_pad * 2) / g_lineH;
+    if (visible < 1) visible = 1;
+    int first = g_lineCount > visible ? g_lineCount - visible : 0;
+    for (int i = first; i < g_lineCount; ++i) {
+        GpuDrawText(g_lines[i], textX, textY + (i - first) * g_lineH,
+                    GpuColor(210, 232, 246));
+    }
+    int promptY = y + h - inputH - g_pad / 2;
+    if (promptY < textY) promptY = textY;
+    GpuFillRoundRect(textX - 8, promptY - 4, w - 2 * g_pad, inputH,
+                     g_compact ? 5 : 8, GpuColor(10, 26, 38));
+    GpuDrawText("nova>", textX, promptY, GpuColor(100, 240, 190));
+    char input[132];
+    usize n = 0;
+    for (int i = 0; i < g_inputLen && n < 120; ++i)
+        input[n++] = g_input[i];
+    input[n] = 0;
+    int promptW = GpuTextWidth("nova>") + g_fontW;
+    GpuDrawText(input, textX + promptW, promptY, GpuColor(255, 255, 255));
+    if ((TimerTicks() / 25) & 1)
+        GpuFillRect(textX + promptW + (int)n * g_fontW, promptY + 2,
+                    g_compact ? 7 : 12, g_fontH - 4, GpuColor(110, 235, 190));
+    GpuResetClip();
+}
+
+static void draw_system_panel(int x, int y, int w, int h)
+{
+    char cpu[96];
+    cpu_brand(cpu);
+    int yy = y + g_pad;
+    int rowH = g_fontH + (g_compact ? 8 : 14);
+    int labelW = g_compact ? 92 : 150;
+    GpuSetClip(x + 2, y + 2, w - 4, h - 4);
+    const char* labels[7] = { "CPU", "MEMORY", "DISPLAY", "AUDIO", "STORAGE", "FILESYSTEM", "SCHEDULER" };
+    char values[7][256];
+    format(values[0], sizeof(values[0]), "%s", cpu);
+    format(values[1], sizeof(values[1]), "%u MB RAM, %u/%u KB heap used",
+           SystemMemoryMb(), (u32)(HeapUsed() / 1024), (u32)(HeapCapacity() / 1024));
+    format(values[2], sizeof(values[2]), "%ux%u (%ux%u UI)", GpuNativeWidth(),
+           GpuNativeHeight(), GpuWidth(), GpuHeight());
+    format(values[3], sizeof(values[3]), "%s", AudioReady() ? AudioDeviceName() : "none");
+    format(values[4], sizeof(values[4]), "%s", AtaDriveModel());
+    format(values[5], sizeof(values[5]), "%s", FsSource());
+    format(values[6], sizeof(values[6]), "%d tasks, %llu ticks", TaskCount(),
+           (unsigned long long)TimerTicks());
+    for (int i = 0; i < 7 && yy + rowH < y + h; ++i) {
+        GpuFillRoundRect(x + g_pad, yy - 4, labelW, g_fontH + (g_compact ? 6 : 10),
+                         g_compact ? 5 : 8, GpuColor(18, 52, 76));
+        GpuDrawText(labels[i], x + g_pad + (g_compact ? 6 : 10), yy,
+                    GpuColor(120, 225, 255));
+        GpuDrawText(values[i], x + g_pad + labelW + (g_compact ? 10 : 14), yy,
+                    GpuColor(220, 238, 250));
+        yy += rowH;
+    }
+    yy += g_compact ? 6 : 12;
+    GpuDrawText("RUNNING TASKS", x + g_pad, yy, GpuColor(120, 240, 190));
+    yy += rowH;
+    char tasks[1024];
+    SchedulerDump(tasks, sizeof(tasks));
+    const char* p = tasks;
+    while (*p && yy < y + h - g_fontH) {
+        const char* e = p;
+        while (*e && *e != '\n') ++e;
+        usize len = (usize)(e - p);
+        char line[256];
+        if (len >= sizeof(line)) len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        GpuFillCircle(x + g_pad + 8, yy + g_fontH / 2, g_compact ? 3 : 5,
+                      GpuColor(90, 220, 160));
+        GpuDrawText(line, x + g_pad + (g_compact ? 20 : 26), yy,
+                    GpuColor(195, 220, 240));
+        yy += g_compact ? 22 : 30;
+        p = *e ? e + 1 : e;
+    }
+    GpuResetClip();
+}
+
+static const char* const g_browserPage[] = {
+    "NOVAOS WEB  --  local home",
+    "",
+    "[1] Welcome",
+    "NovaOS is a 64-bit UEFI hobby OS written in C++ and NASM.",
+    "It boots from firmware, then sets its own native GPU mode.",
+    "",
+    "[2] System",
+    "  Kernel : ring0, own GDT/IDT/paging, 64 MiB heap",
+    "  UI     : window manager, rounded corners, taskbar",
+    "  Files  : NTFS read-only + boot ESP preload",
+    "  Apps   : PE32+ loader, Win32 shim, no_std Rust",
+    "",
+    "[3] Rust",
+    "  RUSTWEI.EXE is a real Rust program on the nova_* ABI.",
+    "  Run it from the terminal:  run RUSTWEI.EXE",
+    "",
+    "[4] Browser engine (roadmap)",
+    "  This page is drawn by the built-in engine skeleton.",
+    "  Next: HTML/CSS subset, then an e1000/RTL8139 net stack.",
+    "  Press  u / d  to scroll this page.",
+    "",
+    "[5] Memory",
+    "  The status bar shows total physical RAM from the UEFI",
+    "  memory map, separate from the fixed kernel heap.",
+    "",
+    "[6] Power",
+    "  poweroff performs the ACPI S5 transition via the FADT.",
+    "",
+    "--- end of page ---",
+};
+static const int g_browserPageLines =
+    (int)(sizeof(g_browserPage) / sizeof(g_browserPage[0]));
+
+static void draw_browser(int x, int y, int w, int h)
+{
+    int barH = g_fontH + (g_compact ? 10 : 14);
+    GpuSetClip(x + 2, y + 2, w - 4, h - 4);
+    GpuFillRoundRect(x + g_pad, y + g_pad, w - 2 * g_pad, barH,
+                     g_compact ? 5 : 8, GpuColor(8, 30, 46));
+    GpuDrawText("nova://home", x + g_pad + (g_compact ? 8 : 12),
+                y + g_pad + (barH - g_fontH) / 2, GpuColor(120, 235, 210));
+    int tagW = GpuTextWidth("LOCAL PAGE");
+    GpuDrawText("LOCAL PAGE", x + w - g_pad - tagW - (g_compact ? 8 : 12),
+                y + g_pad + (barH - g_fontH) / 2, GpuColor(150, 180, 205));
+    y += g_pad + barH + 6;
+    h -= g_pad * 2 + barH + 6;
+    int visible = h / g_lineH;
+    if (visible < 1) visible = 1;
+    int maxScroll = g_browserPageLines - visible;
+    if (maxScroll < 0) maxScroll = 0;
+    if (g_browserScroll > maxScroll) g_browserScroll = maxScroll;
+    if (g_browserScroll < 0) g_browserScroll = 0;
+    for (int i = 0; i < visible; ++i) {
+        int idx = g_browserScroll + i;
+        if (idx >= g_browserPageLines) break;
+        const char* line = g_browserPage[idx];
+        u32 col = GpuColor(210, 232, 246);
+        if (line[0] == '[') col = GpuColor(120, 225, 255);
+        else if (line[0] == '-' && line[1] == '-') col = GpuColor(140, 170, 200);
+        GpuDrawText(line, x + g_pad + 4, y + i * g_lineH, col);
+    }
+    GpuResetClip();
+}
+
+// Wi-Fi settings panel: device list, signal bars and clickable networks.
+static int wifi_rows(int w, int h)
+{
+    (void)w;
+    int row = g_compact ? 26 : 38;
+    int rows = (h - 2 * g_pad - (g_compact ? 80 : 110)) / row;
+    return rows > WifiNetworkCount() ? WifiNetworkCount() : rows;
+}
+
+static void draw_wifi(int x, int y, int w, int h, int mx, int my)
+{
+    GpuSetClip(x + 2, y + 2, w - 4, h - 4);
+    char status[256];
+    WifiStatusText(status, sizeof(status));
+    GpuDrawText(status, x + g_pad, y + g_pad,
+                GpuColor(190, 225, 250));
+    char line[256];
+    if (WifiHardwarePresent()) {
+        const WifiDevice* dev = WifiDeviceAt(0);
+        format(line, sizeof(line), "ADAPTER: %s [%04x:%04x]", dev->name,
+               (u32)dev->vendor, (u32)dev->device);
+    } else {
+        format(line, sizeof(line), "ADAPTER: QEMU demo (no wireless card)");
+    }
+    GpuDrawText(line, x + g_pad, y + g_pad + g_lineH,
+                GpuColor(150, 180, 205));
+    char assoc[128];
+    if (WifiIsConnected())
+        format(assoc, sizeof(assoc), "CONNECTED: %s (%d/4)",
+               WifiCurrentSsid(), WifiSignalBars());
+    else
+        format(assoc, sizeof(assoc), "NOT CONNECTED");
+    GpuDrawText(assoc, x + g_pad, y + g_pad + g_lineH * 2,
+                WifiIsConnected() ? GpuColor(120, 235, 180) : GpuColor(200, 160, 120));
+    GpuFillRect(x + g_pad, y + g_pad + g_lineH * 3 - 4, w - 2 * g_pad, 1,
+                GpuColor(50, 80, 100));
+
+    int rowH = g_compact ? 26 : 38;
+    int y0 = y + g_pad + g_lineH * 3 + 6;
+    int rows = wifi_rows(w, h);
+    for (int i = 0; i < rows; ++i) {
+        const WifiNetwork* net = WifiNetworkAt(i);
+        if (!net) break;
+        int ry = y0 + i * rowH;
+        bool hover = mx >= x + g_pad - 6 && mx < x + w - g_pad + 6 &&
+                     my >= ry - 4 && my < ry + rowH - 6;
+        if (net->connected)
+            GpuFillRoundRect(x + g_pad - 8, ry - 4, w - 2 * g_pad + 16,
+                             rowH - 2, 6, GpuColor(20, 64, 52));
+        else if (hover)
+            GpuFillRoundRect(x + g_pad - 8, ry - 4, w - 2 * g_pad + 16,
+                             rowH - 2, 6, GpuColor(36, 54, 70));
+
+        // Signal arcs.
+        int sx = x + g_pad, sy = ry + (rowH - g_fontH) / 2 + g_fontH - 4;
+        for (int b = 0; b < 4; ++b) {
+            u32 col = b < net->signal ? GpuColor(120, 225, 180) : GpuColor(60, 75, 85);
+            int rr = 2 + b * 3;
+            GpuDrawRect(sx - rr, sy - rr, rr * 2, rr, col, 1);
+        }
+        char label[80];
+        format(label, sizeof(label), "%c %s", net->connected ? '*' : ' ', net->ssid);
+        GpuDrawText(label, sx + 20, ry, GpuColor(222, 235, 245));
+        char detail[32];
+        format(detail, sizeof(detail), "%s ch%d", net->secured ? "WPA" : "OPEN",
+               net->channel);
+        int dw = GpuTextWidth(detail);
+        GpuDrawText(detail, x + w - g_pad - dw, ry, GpuColor(150, 180, 205));
+    }
+    GpuDrawText("Click a network to connect", x + g_pad,
+                y + h - g_fontH - g_pad / 2, GpuColor(140, 170, 195));
+    GpuResetClip();
+}
+
+static void wifi_content_click(int kind, int mx, int my)
+{
+    if (kind != WM_WIFI)
+        return;
+    int idx = WmIndexByKind(WM_WIFI);
+    if (idx < 0)
+        return;
+    WmWindow* win = WmAt(idx);
+    int inset = (g_lw < 1440 ? 8 : 12) - 2;
+    int x = win->x + inset, y = win->y + WmTitleHeight();
+    int w = win->w - 2 * inset, h = win->h - WmTitleHeight() - inset;
+    int rowH = g_compact ? 26 : 38;
+    int y0 = y + g_pad + g_lineH * 3 + 6;
+    int rows = wifi_rows(w, h);
+    for (int i = 0; i < rows; ++i) {
+        if (my >= y0 - 4 + i * rowH && my < y0 - 4 + (i + 1) * rowH &&
+            mx >= x && mx < x + w) {
+            const WifiNetwork* net = WifiNetworkAt(i);
+            if (net) {
+                if (net->connected)
+                    WifiDisconnect();
+                else
+                    WifiConnect(net->ssid, nullptr);
+            }
+            return;
+        }
+    }
+}
+
+static void paint_content(int kind, int x, int y, int w, int h, int mx, int my)
+{
+    if (kind == WM_WIFI)
+        draw_wifi(x, y, w, h, mx, my);
+    else if (kind == WM_TERMINAL)
+        draw_terminal(x, y, w, h);
+    else if (kind == WM_SYSTEM)
+        draw_system_panel(x, y, w, h);
+    else if (kind == WM_BROWSER)
+        draw_browser(x, y, w, h);
+    else if (kind == WM_3D) {
+        float yaw = (float)((TimerTicks() / 3) & 63) * 0.09817f;
+        float pitch = 0.45f + (float)((TimerTicks() / 7) & 31) * 0.0196f;
+        Gfx3dRender(x + 2, y + 2, w - 4, h - 4, yaw, pitch);
+        int boxH = g_fontH + (g_compact ? 8 : 12);
+        GpuFillRoundRect(x + g_pad, y + h - boxH - g_pad, w - 2 * g_pad, boxH,
+                         g_compact ? 5 : 8, GpuColor(8, 26, 42));
+        char fps[128];
+        format(fps, sizeof(fps), "FRAMES %u   Z-BUFFER ON   %ux%u",
+               Gfx3dFrames(), (u32)(w - 4), (u32)(h - 4));
+        GpuDrawText(fps, x + g_pad + 8, y + h - boxH - g_pad + (boxH - g_fontH) / 2,
+                    GpuColor(140, 230, 255));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Taskbar: centred Windows-style icon strip + right-aligned tray.
+// ---------------------------------------------------------------------------
+struct TaskButton {
+    int x, y, w, h;
+    int kind;                           // WM_* or 100 = power, 101 = reboot
+    const char* tip;
+};
+
+static int taskbar_buttons(TaskButton* buttons)
+{
+    int barH = WmTaskbarHeight();
+    int size = g_compact ? 34 : 44;
+    int gap = g_compact ? 6 : 10;
+    int y = g_lh - barH + (barH - size) / 2;
+    int count = 8;
+    int totalW = count * size + (count - 1) * gap + (g_compact ? 16 : 24);
+    int x = (g_lw - totalW) / 2;
+    static const int kinds[8] = { WM_TERMINAL, 100, WM_3D, WM_SYSTEM, WM_BROWSER,
+                                  WM_WIFI, WM_TERMINAL, 101 };
+    static const char* tips[8] = { "START", "SEARCH", "3D", "SYSTEM", "WEB",
+                                   "WIFI", "TERM", "PWR" };
+    for (int i = 0; i < count; ++i) {
+        buttons[i] = { x, y, size, size, kinds[i], tips[i] };
+        x += size + gap;
+    }
+    return count;
+}
+
+static void task_icon(int kind, int x, int y, int size, u32 color)
+{
+    int cx = x + size / 2, cy = y + size / 2;
+    int r = size / 4;
+    if (kind == 0) {                     // four-pane start glyph
+        int s = size / 9, m = size / 11;
+        GpuFillRect(cx - m - s, cy - m - s, s, s, color);
+        GpuFillRect(cx + m, cy - m - s, s, s, color);
+        GpuFillRect(cx - m - s, cy + m, s, s, color);
+        GpuFillRect(cx + m, cy + m, s, s, color);
+    } else if (kind == 100) {            // magnifier
+        GpuFillCircle(cx - 2, cy - 2, r - 1, GpuColor(0, 0, 0));
+        GpuDrawRect(cx - 2 - r, cy - 2 - r, (r - 1) * 2, (r - 1) * 2, color, 2);
+        GpuDrawLine(cx + r - 2, cy + r - 2, cx + r + 3, cy + r + 3, color);
+    } else if (kind == WM_3D) {          // cube
+        GpuDrawRect(cx - r, cy - r, r * 2, r * 2, color, 2);
+        GpuDrawLine(cx - r, cy - r, cx - r / 2, cy - r - r / 2, color);
+        GpuDrawLine(cx + r, cy - r, cx + r / 2, cy - r - r / 2, color);
+        GpuDrawLine(cx - r / 2, cy - r - r / 2, cx + r / 2, cy - r - r / 2, color);
+    } else if (kind == WM_SYSTEM) {      // gauge
+        GpuFillCircle(cx, cy, r + 2, GpuColor(0, 0, 0));
+        GpuDrawLine(cx - r, cy + r / 2, cx, cy - r, color);
+        GpuDrawLine(cx, cy - r, cx + r, cy + r / 2, color);
+        GpuDrawLine(cx, cy, cx + r / 2, cy - r / 2, color);
+    } else if (kind == WM_BROWSER) {     // globe
+        GpuFillCircle(cx, cy, r + 1, GpuColor(0, 0, 0));
+        GpuDrawRect(cx - r, cy - r, r * 2, r * 2, color, 1);
+        GpuDrawLine(cx - r, cy, cx + r, cy, color);
+        GpuDrawLine(cx, cy - r, cx, cy + r, color);
+    } else if (kind == WM_TERMINAL) {    // console prompt
+        GpuDrawRect(cx - r, cy - r, r * 2, r * 2, color, 1);
+        GpuDrawLine(cx - r / 2, cy - r / 3, cx, cy, color);
+        GpuDrawLine(cx, cy, cx - r / 2, cy + r / 3, color);
+        GpuDrawLine(cx + 1, cy + r / 3, cx + r / 2, cy + r / 3, color);
+    } else if (kind == WM_WIFI) {        // wireless signal
+        int bars = WifiSignalBars();
+        for (int b = 0; b < 4; ++b) {
+            u32 c = b < bars ? color : GpuColor(100, 106, 116);
+            int hh = 3 + b * 3;
+            GpuFillRect(cx - 10 + b * 6, cy + 6 - hh, 4, hh, c);
+        }
+    } else if (kind == 101) {            // power
+        GpuDrawLine(cx, cy - r - 1, cx, cy, color);
+        GpuDrawRect(cx - r, cy - 2, r * 2, 4, color, 2);
+    }
+}
+
+static void draw_taskbar(int mx, int my)
+{
+    int barH = WmTaskbarHeight();
+    int y = g_lh - barH;
+    GpuFillRectAlpha(0, y, g_lw, barH, GpuColor(18, 18, 22), 180);
+    GpuFillRect(0, y, g_lw, 1, GpuColor(60, 60, 68));
+    TaskButton buttons[8];
+    int nb = taskbar_buttons(buttons);
+    for (int i = 0; i < nb; ++i) {
+        const TaskButton& b = buttons[i];
+        bool hover = mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h;
+        bool active = b.kind < 100 && WmIndexByKind(b.kind) >= 0 &&
+                      !WmAt(WmIndexByKind(b.kind))->minimized;
+        u32 base = hover ? GpuColor(72, 74, 82) :
+                   active ? GpuColor(46, 48, 56) : GpuColor(32, 33, 38);
+        GpuFillRoundRect(b.x, b.y, b.w, b.h, g_compact ? 7 : 10, base);
+        if (active)
+            GpuFillRect(b.x + b.w / 4, b.y + b.h - 3, b.w / 2, 2,
+                        GpuColor(110, 205, 250));
+        task_icon(b.kind, b.x, b.y, b.w,
+                  b.kind == 101 ? GpuColor(230, 100, 100) : GpuColor(225, 232, 240));
+    }
+
+    // Right tray: speaker / network / battery glyphs, clock and date.
+    SystemTime now;
+    SystemClockNow(&now);
+    char clock[16], date[24];
+    format(clock, sizeof(clock), "%02u:%02u", (u32)now.hour, (u32)now.minute);
+    format(date, sizeof(date), "%04u/%02u/%02u", (u32)now.year,
+           (u32)now.month, (u32)now.day);
+    int tx = g_lw - (g_compact ? 18 : 28);
+    int ty = y + (barH - g_fontH) / 2;
+    int cw = GpuTextWidth(clock), dw = GpuTextWidth(date);
+    GpuDrawText(clock, tx - cw, ty - (g_compact ? 6 : 10), GpuColor(232, 238, 245));
+    GpuDrawText(date, tx - dw, ty + (g_compact ? 8 : 14), GpuColor(170, 182, 198));
+    int ix = tx - (cw > dw ? cw : dw) - (g_compact ? 30 : 48);
+    int iy = y + barH / 2;
+    // Tray Wi-Fi icon with live signal strength.
+    int bars = WifiSignalBars();
+    for (int b = 0; b < 4; ++b) {
+        u32 bc = b < bars ? GpuColor(190, 220, 235) : GpuColor(80, 88, 100);
+        int hh = 3 + b * 2;
+        GpuFillRect(ix - 14 + b * 5, iy + 4 - hh, 3, hh, bc);
+    }
+    GpuFillRect(ix, iy - 4, 4, 8, GpuColor(190, 200, 212));
+    GpuFillCircle(ix + 3, iy, 4, GpuColor(190, 200, 212));
+    GpuFillCircle(ix + 10, iy, 6, GpuColor(0, 0, 0));
+    GpuDrawRect(ix + 8, iy - 6, 9, 12, GpuColor(190, 200, 212), 1);
+    GpuFillRect(ix + 21, iy + 5, 3, 2, GpuColor(0, 0, 0));
+    GpuFillRect(ix + 23, iy + 1, 6, 10, GpuColor(0, 0, 0));
+    GpuDrawRect(ix + 23, iy + 1, 6, 10, GpuColor(190, 200, 212), 1);
+    GpuFillRect(ix + 29, iy + 3, 2, 6, GpuColor(190, 200, 212));
+}
+
+// ---------------------------------------------------------------------------
+// Cursor (unchanged fast path)
+// ---------------------------------------------------------------------------
+#define CURSOR_CW 16
+#define CURSOR_CH 24
+static u32 g_cursorSave[CURSOR_CW * CURSOR_CH];
+static int g_cursorSavedX = -1, g_cursorSavedY = -1;
+
+static void draw_cursor(int x, int y)
+{
+    static const char* shape[] = {
+        "X...........", "XX..........", "XWX.........", "XWWX........",
+        "XWWWX.......", "XWWWWX......", "XWWWWWX.....", "XWWWWWWX....",
+        "XWWWWWWWX...", "XWWWWWWWWX..", "XWWWWWWWWWX.", "XWWWWWXXXXX.",
+        "XWWXWWX.....", "XWX.XWWX....", "XX..XWWX....", "X....XWWX...",
+        ".....XWWX...", "......XWWX..", "......XXXX..",
+    };
+    const int rows = (int)(sizeof(shape) / sizeof(shape[0]));
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; shape[r][c]; ++c)
+            if (shape[r][c] != '.')
+                GpuFillRect(x + c + 1, y + r + 1, 1, 1, GpuColor(0, 0, 0));
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; shape[r][c]; ++c)
+            if (shape[r][c] != '.')
+                GpuFillRect(x + c, y + r, 1, 1,
+                            shape[r][c] == 'X' ? GpuColor(0, 0, 0)
+                                               : GpuColor(255, 255, 255));
+}
+
+static void cursor_save(int x, int y)
+{
+    u32* back = GpuInfo().back;
+    int w = (int)GpuWidth(), h = (int)GpuHeight();
+    for (int r = 0; r < CURSOR_CH; ++r) {
+        int yy = y + r;
+        for (int c = 0; c < CURSOR_CW; ++c) {
+            int xx = x + c;
+            u32 v = (xx >= 0 && yy >= 0 && xx < w && yy < h)
+                        ? back[(usize)yy * w + xx] : 0;
+            g_cursorSave[r * CURSOR_CW + c] = v;
+        }
+    }
+    g_cursorSavedX = x;
+    g_cursorSavedY = y;
+}
+
+static void cursor_restore()
+{
+    if (g_cursorSavedX < 0)
+        return;
+    u32* back = GpuInfo().back;
+    int w = (int)GpuWidth(), h = (int)GpuHeight();
+    for (int r = 0; r < CURSOR_CH; ++r) {
+        int yy = g_cursorSavedY + r;
+        if (yy < 0 || yy >= h) continue;
+        for (int c = 0; c < CURSOR_CW; ++c) {
+            int xx = g_cursorSavedX + c;
+            if (xx < 0 || xx >= w) continue;
+            back[(usize)yy * w + xx] = g_cursorSave[r * CURSOR_CW + c];
+        }
+    }
+    g_cursorSavedX = -1;
+}
+
+static void draw_desktop()
+{
+    layout_init();
+    GpuResetClip();
+    if (!g_bg || g_bgW != (u32)g_lw || g_bgH != (u32)g_lh) {
+        g_bg = (u32*)kmalloc_aligned((usize)g_lw * g_lh * 4, 16);
+        g_bgW = g_bg ? (u32)g_lw : 0;
+        g_bgH = g_bg ? (u32)g_lh : 0;
+        WmDrawWallpaper(g_lw, g_lh);
+        if (g_bg)
+            memcpy(g_bg, GpuInfo().back, (usize)g_lw * g_lh * 4);
+    } else {
+        memcpy(GpuInfo().back, g_bg, (usize)g_lw * g_lh * 4);
+    }
+    if (!g_bg)
+        WmDrawWallpaper(g_lw, g_lh);
+
+    draw_taskbar(g_mx, g_my);
+    WmDrawAll(g_mx, g_my, paint_content);
+
+    GpuResetClip();
+    cursor_save(g_mx, g_my);
+    draw_cursor(g_mx, g_my);
+}
+
+static void handle_click(int mx, int my)
+{
+    TaskButton buttons[8];
+    int nb = taskbar_buttons(buttons);
+    for (int i = 0; i < nb; ++i) {
+        const TaskButton& b = buttons[i];
+        if (mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h) {
+            if (b.kind == 100) {
+                WmOpen(WM_SYSTEM);
+            } else if (b.kind == 101) {
+                PowerShutdown();
+            } else if (b.kind < 100) {
+                int idx = WmIndexByKind(b.kind);
+                if (idx >= 0 && WmAt(idx)->minimized)
+                    WmOpen(b.kind);
+                else if (idx >= 0 && WmAt(WmFront()) != WmAt(idx))
+                    WmFocus(idx);
+                else
+                    WmOpen(b.kind);
+            }
+            return;
+        }
+    }
+}
+
+void ShellRun()
+{
+    for (;;) {
+        int c = KeyboardGetChar();
+        if (c >= 0) {
+            int front = WmFront();
+            bool browserFront = front >= 0 && WmAt(front)->kind == WM_BROWSER;
+            bool terminalFront = front >= 0 && WmAt(front)->kind == WM_TERMINAL;
+            if (browserFront && (c == 'u' || c == 'd')) {
+                g_browserScroll += (c == 'u') ? -1 : 1;
+                if (g_browserScroll < 0) g_browserScroll = 0;
+                g_lastDraw = 0;
+            } else if (c == '\n' && terminalFront) {
+                char line[128];
+                usize n = 0;
+                for (int i = 0; i < g_inputLen && n < 127; ++i)
+                    line[n++] = g_input[i];
+                line[n] = 0;
+                emit("nova> ");
+                emit(line);
+                g_inputLen = 0;
+                g_input[0] = 0;
+                serial_printf("Shell input: [%s]\n", line);
+                run_command(line);
+                g_lastDraw = 0;
+            } else if (c == '\b' && terminalFront) {
+                if (g_inputLen > 0) --g_inputLen;
+                g_input[g_inputLen] = 0;
+                g_lastDraw = 0;
+            } else if (c >= 32 && c < 127 && g_inputLen < 120 && terminalFront) {
+                g_input[g_inputLen++] = (char)c;
+                g_input[g_inputLen] = 0;
+                g_lastDraw = 0;
+            }
+        }
+
+        u8 mb = 0;
+        int prevMx = g_mx, prevMy = g_my;
+        MouseRead(&g_mx, &g_my, &mb);
+        bool moved = (g_mx != prevMx || g_my != prevMy);
+        bool clicked = (mb & 1) && !(g_prevButtons & 1);
+        bool wmChanged = WmMouse(g_mx, g_my, mb, g_prevButtons);
+        if (clicked && !wmChanged)
+            handle_click(g_mx, g_my);
+        g_prevButtons = mb;
+
+        // Full repaint only when state actually changes (windows, input,
+        // drag, clock tick or animation).  A steady desktop just blits the
+        // small cursor rectangles, which keeps low-resolution panels fast.
+        u64 now = TimerTicks();
+        int front = WmFront();
+        bool animated = front >= 0 && WmAt(front)->kind == WM_3D;
+        bool fullDue = clicked || wmChanged || (mb & 1) || g_lastDraw == 0 ||
+                       animated || (now - g_lastDraw >= 100);
+        if (fullDue) {
+            draw_desktop();
+            GpuPresent();
+            g_lastDraw = now;
+        } else if (moved) {
+            int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
+            cursor_restore();
+            cursor_save(g_mx, g_my);
+            draw_cursor(g_mx, g_my);
+            if (oldX >= 0)
+                GpuPresentRect(oldX - 1, oldY - 1, CURSOR_CW + 2, CURSOR_CH + 2);
+            GpuPresentRect(g_mx - 1, g_my - 1, CURSOR_CW + 2, CURSOR_CH + 2);
+        }
+        thread_yield();
+    }
+}

@@ -1,0 +1,471 @@
+#include "pe.h"
+#include "fs.h"
+#include "heap.h"
+#include "shell.h"
+#include "gpu.h"
+#include "audio.h"
+#include "idt.h"
+#include "serial.h"
+#include "format.h"
+#include "tasking.h"
+#include "win32.h"
+#include "wm.h"
+
+// Minimal PE32+ loader.  It maps sections into a heap block, applies base
+// relocations, resolves imports against the native API plus a small Win32
+// shim, and calls the image entry point.  It is intentionally small: no TLS,
+// no exception unwinding, no DLL loader and no full Win32 subsystem.
+
+static u64 g_jmp[10];
+static int g_exitCode = 0;
+
+// Programs call nova_print in small pieces ("ticks: ", the number, "\n").
+// The shell works line-at-a-time, so buffer until a newline arrives.
+static char g_outLine[512];
+static usize g_outLen = 0;
+
+static void api_flush_line()
+{
+    g_outLine[g_outLen] = 0;
+    ShellPrint("%s\n", g_outLine);
+    g_outLen = 0;
+}
+
+static void api_write_n(const char* s, usize n)
+{
+    for (usize i = 0; i < n; ++i) {
+        char c = s[i];
+        if (c == '\r')
+            continue;
+        if (c == '\n') {
+            api_flush_line();
+            continue;
+        }
+        if (g_outLen + 1 >= sizeof(g_outLine))
+            api_flush_line();
+        g_outLine[g_outLen++] = c;
+    }
+}
+
+static void api_write(const char* s)
+{
+    if (s)
+        api_write_n(s, strlen(s));
+}
+
+static u16 r16(const u8* p) { return (u16)(p[0] | ((u16)p[1] << 8)); }
+static u32 r32(const u8* p)
+{
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+static u64 r64(const u8* p) { return (u64)r32(p) | ((u64)r32(p + 4) << 32); }
+
+// ---------------------------------------------------------------------------
+// NovaOS API exposed to PE programs
+// ---------------------------------------------------------------------------
+static void api_print(const char* s) { api_write(s); }
+static void api_print_int(long long v)
+{
+    char buf[32];
+    format(buf, sizeof(buf), "%lld", v);
+    api_write(buf);
+}
+static unsigned api_ticks() { return (unsigned)TimerTicks(); }
+static void* api_alloc(unsigned long long n) { return kmalloc((usize)n, 16); }
+static unsigned api_width() { return (unsigned)GpuWidth(); }
+static unsigned api_height() { return (unsigned)GpuHeight(); }
+static void api_beep(unsigned hz) { AudioBeep(hz ? (u32)hz : 440u, 200); }
+static void api_exit(int code)
+{
+    if (g_outLen)
+        api_flush_line();
+    g_exitCode = code;
+    pe_longjmp(g_jmp, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Application SDK: windows and drawing primitives.
+// Programs draw into their own surface; the shell composites it each frame.
+// ---------------------------------------------------------------------------
+static int api_win_create(const char* title, int x, int y, int w, int h)
+{
+    char buf[64];
+    if (!title) buf[0] = 0;
+    else {
+        usize n = 0;
+        while (n < sizeof(buf) - 1 && title[n]) { buf[n] = title[n]; ++n; }
+        buf[n] = 0;
+    }
+    return WmAppCreate(buf, x, y, w, h);
+}
+
+static void api_win_close(int id) { WmAppClose(id); }
+static void api_win_present(int id) { WmAppDirty(id); }
+
+static u32* api_surface(int id, int* w, int* h)
+{
+    return WmAppSurface(id, w, h);
+}
+
+static void api_fill(int id, int x, int y, int w, int h, u32 color)
+{
+    int sw = 0, sh = 0;
+    u32* surface = api_surface(id, &sw, &sh);
+    if (!surface) return;
+    GpuPushTarget(surface, sw, sh);
+    GpuFillRect(x, y, w, h, color);
+    GpuPopTarget();
+}
+
+static void api_rect(int id, int x, int y, int w, int h, u32 color, int thickness)
+{
+    int sw = 0, sh = 0;
+    u32* surface = api_surface(id, &sw, &sh);
+    if (!surface) return;
+    GpuPushTarget(surface, sw, sh);
+    GpuDrawRect(x, y, w, h, color, thickness);
+    GpuPopTarget();
+}
+
+static void api_roundrect(int id, int x, int y, int w, int h, int radius, u32 color)
+{
+    int sw = 0, sh = 0;
+    u32* surface = api_surface(id, &sw, &sh);
+    if (!surface) return;
+    GpuPushTarget(surface, sw, sh);
+    GpuFillRoundRect(x, y, w, h, radius, color);
+    GpuPopTarget();
+}
+
+static void api_line(int id, int x0, int y0, int x1, int y1, u32 color)
+{
+    int sw = 0, sh = 0;
+    u32* surface = api_surface(id, &sw, &sh);
+    if (!surface) return;
+    GpuPushTarget(surface, sw, sh);
+    GpuDrawLineWidth(x0, y0, x1, y1, color, 2);
+    GpuPopTarget();
+}
+
+static void api_text(int id, const char* s, int x, int y, u32 color, int scale)
+{
+    int sw = 0, sh = 0;
+    u32* surface = api_surface(id, &sw, &sh);
+    if (!surface || !s) return;
+    char buf[256];
+    usize n = 0;
+    while (n < sizeof(buf) - 1 && s[n]) { buf[n] = s[n]; ++n; }
+    buf[n] = 0;
+    GpuPushTarget(surface, sw, sh);
+    GpuDrawText(buf, x, y, color, scale > 0 ? scale : 1);
+    GpuPopTarget();
+}
+
+static unsigned api_win_width(int id)
+{
+    int w = 0, h = 0;
+    api_surface(id, &w, &h);
+    return (unsigned)w;
+}
+
+static unsigned api_win_height(int id)
+{
+    int w = 0, h = 0;
+    api_surface(id, &w, &h);
+    return (unsigned)h;
+}
+
+static void* g_imageBase = nullptr;
+static char g_exeName[64] = "PROGRAM.EXE";
+
+// ---------------------------------------------------------------------------
+// Native NovaOS API plus the Win32 compatibility layer in win32.cpp.
+// ---------------------------------------------------------------------------
+struct ApiEntry {
+    const char* name;
+    void (*fn)();
+};
+
+static const ApiEntry kApi[] = {
+    { "nova_print",     reinterpret_cast<void (*)()>(api_print) },
+    { "nova_print_int", reinterpret_cast<void (*)()>(api_print_int) },
+    { "nova_ticks",     reinterpret_cast<void (*)()>(api_ticks) },
+    { "nova_alloc",     reinterpret_cast<void (*)()>(api_alloc) },
+    { "nova_width",     reinterpret_cast<void (*)()>(api_width) },
+    { "nova_height",    reinterpret_cast<void (*)()>(api_height) },
+    { "nova_beep",      reinterpret_cast<void (*)()>(api_beep) },
+    { "nova_exit",      reinterpret_cast<void (*)()>(api_exit) },
+    { "nova_color",     reinterpret_cast<void (*)()>(GpuColor) },
+    { "nova_window_create",   reinterpret_cast<void (*)()>(api_win_create) },
+    { "nova_window_close",    reinterpret_cast<void (*)()>(api_win_close) },
+    { "nova_window_present",  reinterpret_cast<void (*)()>(api_win_present) },
+    { "nova_window_width",    reinterpret_cast<void (*)()>(api_win_width) },
+    { "nova_window_height",   reinterpret_cast<void (*)()>(api_win_height) },
+    { "nova_window_fill",     reinterpret_cast<void (*)()>(api_fill) },
+    { "nova_window_rect",     reinterpret_cast<void (*)()>(api_rect) },
+    { "nova_window_roundrect",reinterpret_cast<void (*)()>(api_roundrect) },
+    { "nova_window_line",     reinterpret_cast<void (*)()>(api_line) },
+    { "nova_window_text",     reinterpret_cast<void (*)()>(api_text) },
+};
+
+static u64 resolve_import(const char* name)
+{
+    for (usize i = 0; i < sizeof(kApi) / sizeof(kApi[0]); ++i)
+        if (strcmp(kApi[i].name, name) == 0)
+            return (u64)(usize)kApi[i].fn;
+    return Win32Resolve(name);
+}
+
+static bool copy_cstr(char* dst, usize cap, const char* src)
+{
+    usize i = 0;
+    for (; i + 1 < cap && src[i]; ++i)
+        dst[i] = src[i];
+    dst[i] = 0;
+    return true;
+}
+
+int PeRunFile(const char* path)
+{
+    if (!FsReady()) {
+        ShellPrint("run: no file system available (NTFS offline, no boot preload)\n");
+        return -1;
+    }
+    if (!path || !path[0]) {
+        ShellPrint("run: no file name\n");
+        return -1;
+    }
+
+    // Expose the bare file name as the command line / image name.
+    {
+        const char* base = path;
+        for (const char* p = path; *p; ++p)
+            if (*p == '\\' || *p == '/')
+                base = p + 1;
+        copy_cstr(g_exeName, sizeof(g_exeName), base);
+    }
+
+    usize fileSize = FsFileSize(path);
+    if (!fileSize) {
+        ShellPrint("run: '%s' not found or empty\n", path);
+        return -1;
+    }
+    if (fileSize > 16 * 1024 * 1024) {
+        ShellPrint("run: '%s' is too large (%u bytes)\n", path, (u32)fileSize);
+        return -1;
+    }
+
+    u8* file = (u8*)kmalloc(fileSize + 16, 16);
+    if (!file) {
+        ShellPrint("run: out of memory for file buffer\n");
+        return -1;
+    }
+    usize got = FsReadFile(path, file, fileSize + 1);
+    if (!got) {
+        ShellPrint("run: cannot read '%s'\n", path);
+        return -1;
+    }
+    if (got > fileSize)
+        got = fileSize;
+
+    if (got < 0x40 || file[0] != 'M' || file[1] != 'Z') {
+        ShellPrint("run: '%s' is not a PE image (no MZ header)\n", path);
+        return -2;
+    }
+    u32 ntOff = r32(file + 0x3C);
+    if (ntOff > got || ntOff + 0x108 > got || r32(file + ntOff) != 0x00004550) {
+        ShellPrint("run: '%s' has no PE\\0\\0 signature\n", path);
+        return -2;
+    }
+
+    const u8* nt = file + ntOff;
+    u16 machine = r16(nt + 4);
+    u16 sectionCount = r16(nt + 6);
+    u16 optSize = r16(nt + 20);
+    if (machine != 0x8664) {
+        ShellPrint("run: '%s' is not x86-64 (machine %04X)\n", path, (u32)machine);
+        return -3;
+    }
+    if (optSize < 0x70 || ntOff + 24 + optSize > got) {
+        ShellPrint("run: '%s' has a bad optional header\n", path);
+        return -3;
+    }
+
+    const u8* opt = nt + 24;
+    if (r16(opt) != 0x20B) {
+        ShellPrint("run: '%s' is not a PE32+ image\n", path);
+        return -3;
+    }
+
+    u32 entryRva    = r32(opt + 16);
+    u64 imageBase   = r64(opt + 24);
+    u32 sizeOfImage = r32(opt + 56);
+    u32 sizeOfHdrs  = r32(opt + 60);
+    u32 numDirs     = r32(opt + 108);
+    if (sizeOfImage == 0 || sizeOfImage > 64 * 1024 * 1024) {
+        ShellPrint("run: '%s' has a bad image size (%u)\n", path, sizeOfImage);
+        return -3;
+    }
+    if (numDirs > 16)
+        numDirs = 16;
+
+    u32 relocRva = 0, relocSize = 0, importRva = 0, importSize = 0;
+    const u8* dirs = opt + 112;
+    if (numDirs > 5) { relocRva = r32(dirs + 5 * 8); relocSize = r32(dirs + 5 * 8 + 4); }
+    if (numDirs > 1) { importRva = r32(dirs + 1 * 8); importSize = r32(dirs + 1 * 8 + 4); }
+
+    u8* img = (u8*)kmalloc_aligned(sizeOfImage, 4096);
+    if (!img) {
+        ShellPrint("run: out of memory for %u KB image\n", sizeOfImage / 1024);
+        return -4;
+    }
+    memset(img, 0, sizeOfImage);
+    g_imageBase = img;
+
+    // Copy headers (some images read them at runtime).
+    u32 hdr = sizeOfHdrs < got ? sizeOfHdrs : (u32)got;
+    if (hdr > sizeOfImage)
+        hdr = sizeOfImage;
+    memcpy(img, file, hdr);
+
+    // Map sections.
+    const u8* sec = nt + 24 + optSize;
+    if ((usize)(sec - file) + (usize)sectionCount * 40 > got) {
+        ShellPrint("run: '%s' section table is truncated\n", path);
+        return -3;
+    }
+    for (u16 i = 0; i < sectionCount; ++i) {
+        const u8* s = sec + (usize)i * 40;
+        u32 vsize = r32(s + 8);
+        u32 vaddr = r32(s + 12);
+        u32 rsize = r32(s + 16);
+        u32 roff  = r32(s + 20);
+        if (vaddr >= sizeOfImage)
+            continue;
+        u32 copy = rsize < vsize ? rsize : vsize;
+        if (copy > sizeOfImage - vaddr)
+            copy = sizeOfImage - vaddr;
+        if (roff >= got)
+            copy = 0;
+        else if (copy > got - roff)
+            copy = (u32)(got - roff);
+        if (copy)
+            memcpy(img + vaddr, file + roff, copy);
+    }
+
+    // Base relocations (we always load at a heap address, not ImageBase).
+    i64 delta = (i64)((u64)(usize)img - imageBase);
+    u16 characteristics = r16(nt + 22);
+    bool relocsStripped = (characteristics & 0x0001) != 0;
+    bool haveReloc = relocRva && relocSize >= 8 && relocRva + relocSize <= sizeOfImage;
+    if (delta != 0) {
+        if (!haveReloc && relocsStripped) {
+            ShellPrint("run: '%s' is fixed to ImageBase %p and cannot be relocated\n",
+                       path, (void*)(usize)imageBase);
+            return -5;
+        }
+        if (!haveReloc)
+            ShellPrint("run: note: image has no relocations; assuming position-independent\n");
+        else {
+        const u8* rel = img + relocRva;
+        u32 p = 0;
+        while (p + 8 <= relocSize) {
+            u32 pageRva = r32(rel + p);
+            u32 blockSize = r32(rel + p + 4);
+            if (blockSize < 8 || blockSize > relocSize - p)
+                break;
+            u32 count = (blockSize - 8) / 2;
+            for (u32 k = 0; k < count; ++k) {
+                u16 e = r16(rel + p + 8 + k * 2);
+                u32 type = e >> 12;
+                u32 off = e & 0x0FFF;
+                u64 at = (u64)pageRva + off;
+                if (type == 0)
+                    continue;
+                if (type == 10) {          // IMAGE_REL_BASED_DIR64
+                    if (at + 8 > sizeOfImage)
+                        continue;
+                    u64 v = r64(img + at);
+                    v = (u64)((i64)v + delta);
+                    memcpy(img + at, &v, 8);
+                } else if (type == 3) {    // IMAGE_REL_BASED_HIGHLOW
+                    if (at + 4 > sizeOfImage)
+                        continue;
+                    u32 v = r32(img + at);
+                    v = (u32)((i64)v + delta);
+                    memcpy(img + at, &v, 4);
+                }
+            }
+            p += blockSize;
+        }
+        }
+    }
+
+    // Import table: resolve each by function name from the built-in API.
+    if (importRva && importSize >= 20 && importRva + importSize <= sizeOfImage) {
+        const u8* imp = img + importRva;
+        for (u32 i = 0; i < importSize / 20; ++i) {
+            const u8* d = imp + i * 20;
+            u32 oft = r32(d + 0);
+            u32 nameRva = r32(d + 12);
+            u32 ft = r32(d + 16);
+            if (!oft && !nameRva && !ft)
+                break;
+            u32 thunkRva = oft ? oft : ft;
+            if (!thunkRva || !ft)
+                continue;
+            char dll[64];
+            if (nameRva < sizeOfImage)
+                copy_cstr(dll, sizeof(dll), (const char*)img + nameRva);
+            else
+                strcpy(dll, "?");
+            for (u32 j = 0;; ++j) {
+                u64 at = (u64)thunkRva + (u64)j * 8;
+                u64 iat = (u64)ft + (u64)j * 8;
+                if (at + 8 > sizeOfImage || iat + 8 > sizeOfImage)
+                    break;
+                u64 thunk = r64(img + at);
+                if (!thunk)
+                    break;
+                if (thunk & 0x8000000000000000ULL) {
+                    ShellPrint("run: ordinal imports are not supported\n");
+                    return -6;
+                }
+                u64 nrva = thunk & 0x7FFFFFFFULL;
+                if (nrva + 2 >= sizeOfImage)
+                    break;
+                const char* fname = (const char*)img + nrva + 2;   // skip Hint
+                char fnName[96];
+                copy_cstr(fnName, sizeof(fnName), fname);
+                u64 target = resolve_import(fnName);
+                if (!target) {
+                    ShellPrint("run: unresolved import '%s' (from %s)\n", fnName, dll);
+                    return -6;
+                }
+                memcpy(img + iat, &target, 8);
+                serial_printf("PE: import %s!%s -> %p\n", dll, fnName, target);
+            }
+        }
+    }
+
+    if (entryRva >= sizeOfImage) {
+        ShellPrint("run: entry point outside image\n");
+        return -3;
+    }
+
+    typedef void (*PeEntry)();
+    PeEntry entry = reinterpret_cast<PeEntry>(img + entryRva);
+    ShellPrint("run: '%s' PE32+ image=%u KB base=%p entry=%p\n",
+               path, sizeOfImage / 1024, (void*)(usize)img, (void*)(usize)entry);
+
+    g_exitCode = 0;
+    g_outLen = 0;
+    Win32SetHooks(api_write_n, api_exit);
+    Win32BeginRun(g_exeName, img);
+    if (pe_setjmp(g_jmp) == 0)
+        entry();
+    if (g_outLen)
+        api_flush_line();
+    ShellPrint("run: '%s' returned (code %d)\n", path, g_exitCode);
+    return 0;
+}
