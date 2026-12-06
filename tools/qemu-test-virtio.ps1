@@ -1,10 +1,13 @@
 param(
-    [int]$Wait = 14,
-    [string]$Shot = "N:\NovaOS\build\screen-virtio.ppm"
+    [int]$Wait = 16,
+    [int]$W = 1920,
+    [int]$H = 1080,
+    [string]$Shot = "build\screen-virtio.ppm"
 )
 
 $ErrorActionPreference = "Stop"
-Set-Location "N:\NovaOS"
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
 
 Stop-Process -Name qemu-system-x86_64 -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
@@ -12,7 +15,7 @@ Remove-Item "build\serial.log" -ErrorAction SilentlyContinue
 
 $args = @(
     '-machine','pc','-m','512M','-smp','1','-display','none','-vga','none',
-    '-device','virtio-gpu-pci',
+    '-device',"virtio-gpu-pci,xres=$W,yres=$H",
     '-drive','if=pflash,format=raw,unit=0,readonly=on,file="C:\Program Files\qemu\share\edk2-x86_64-code.fd"',
     '-drive','if=pflash,format=raw,unit=1,file=build\edk2-vars.fd',
     '-drive','file=fat:rw:esp,format=raw,if=ide,index=0',
@@ -29,9 +32,9 @@ $stream = $client.GetStream()
 $writer = New-Object System.IO.StreamWriter($stream)
 $writer.AutoFlush = $true
 $writer.WriteLine("screendump $Shot")
-Start-Sleep -Milliseconds 700
+Start-Sleep -Milliseconds 1200
 $writer.WriteLine('quit')
-Start-Sleep -Milliseconds 700
+Start-Sleep -Milliseconds 800
 $client.Close()
 Start-Sleep -Seconds 1
 

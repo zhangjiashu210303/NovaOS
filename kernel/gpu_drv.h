@@ -65,3 +65,7 @@ bool GpuDriverSetMode(u32 width, u32 height, u32 bpp);
 // presented it itself (e.g. virtio-gpu); false means the caller should copy
 // into the linear framebuffer.
 bool GpuDriverPresentFrame();
+
+// Same, but only for a damaged rectangle (cursor fast path).  Drivers that
+// present the whole surface may ignore the rectangle.
+bool GpuDriverPresentFrameRect(int x, int y, int w, int h);

@@ -1,12 +1,13 @@
 param(
     [int]$Wait = 12,
-    [string]$Shot = "N:\NovaOS\build\screen.ppm",
+    [string]$Shot = "build\screen.ppm",
     [switch]$Registers,
     [switch]$Trace
 )
 
 $ErrorActionPreference = "Stop"
-Set-Location "N:\NovaOS"
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
 
 Stop-Process -Name qemu-system-x86_64 -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500

@@ -6,6 +6,7 @@
 #include "serial.h"
 #include "idt.h"
 #include "paging.h"
+#include "virtio.h"
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -329,432 +330,38 @@ static bool generic_lfb(const GpuConfig& cfg, GpuDriverMode* out)
 // ---------------------------------------------------------------------------
 // Virtio-GPU (modern virtio-pci, 2D scanout)
 //
-// The control queue is used to create a 2D resource backed by a contiguous
-// block of guest memory, attach it to scanout 0, and flush damaged rectangles
-// on every GpuPresent().  The surfaces are written directly by gpu.cpp.
+// The virtqueue and control-command plumbing lives in virtio.cpp; this layer
+// only maps it onto the generic driver interface.  The 2D resource is backed
+// by guest RAM, so the kernel draws straight into `out->surface` and
+// GpuDriverPresentFrame() pushes the damaged rectangle to the host.
 // ---------------------------------------------------------------------------
-#define VIRTIO_VENDOR        0x1AF4
-#define VIRTIO_GPU_MODERN    0x1050
+static bool g_virtioActive = false;
+static u32  g_virtioW = 0, g_virtioH = 0;
 
-#define VC_DFSELECT   0
-#define VC_DF         4
-#define VC_GFSELECT   8
-#define VC_GF        12
-#define VC_STATUS    20
-#define VC_Q_SELECT  22
-#define VC_Q_SIZE    24
-#define VC_Q_ENABLE  28
-#define VC_Q_NOFF    30
-#define VC_Q_DESC    32
-#define VC_Q_AVAIL   40
-#define VC_Q_USED    48
-
-#define VIRTQ_DESC_F_NEXT  0x1
-#define VIRTQ_DESC_F_WRITE 0x2
-
-#define VG_CMD_GET_DISPLAY_INFO     0x0100
-#define VG_CMD_RESOURCE_CREATE_2D   0x0101
-#define VG_CMD_SET_SCANOUT          0x0103
-#define VG_CMD_RESOURCE_FLUSH       0x0104
-#define VG_CMD_TRANSFER_TO_HOST_2D  0x0105
-#define VG_CMD_RESOURCE_ATTACH      0x0106
-#define VG_FORMAT_B8G8R8X8          2
-
-struct VgHdr {
-    u32 type;
-    u32 flags;
-    u64 fence_id;
-    u32 ctx_id;
-    u32 padding;
-};
-
-struct VgRect {
-    u32 x, y, w, h;
-};
-
-struct VgRespDisplayOne {
-    VgRect r;
-    u32 enabled;
-    u32 flags;
-};
-struct VgRespDisplay {
-    VgHdr hdr;
-    VgRespDisplayOne pmodes[16];
-};
-struct VgCreate2D {
-    VgHdr hdr;
-    u32 resource_id;
-    u32 format;
-    u32 width;
-    u32 height;
-};
-struct VgAttach {
-    VgHdr hdr;
-    u32 resource_id;
-    u32 nr_entries;
-};
-struct VgMemEntry {
-    u64 addr;
-    u32 length;
-    u32 padding;
-};
-struct VgSetScanout {
-    VgHdr hdr;
-    VgRect r;
-    u32 scanout_id;
-    u32 resource_id;
-};
-struct VgTransfer {
-    VgHdr hdr;
-    VgRect r;
-    u64 offset;
-    u32 resource_id;
-    u32 padding;
-};
-struct VgFlush {
-    VgHdr hdr;
-    VgRect r;
-    u32 resource_id;
-    u32 padding;
-};
-
-struct VqDesc {
-    u64 addr;
-    u32 len;
-    u16 flags;
-    u16 next;
-};
-struct VqUsedElem {
-    u32 id;
-    u32 len;
-};
-struct VqAvail {
-    u16 flags;
-    u16 idx;
-    u16 ring[256];
-};
-struct VqUsed {
-    u16 flags;
-    u16 idx;
-    VqUsedElem ring[256];
-};
-
-struct VirtQueue {
-    u16 size;
-    VqDesc* desc;
-    VqAvail* avail;
-    VqUsed* used;
-    u16 last_used;
-    volatile u16* notify;
-};
-
-struct VirtioCaps {
-    u8 common_bar, notify_bar;
-    u32 common_off, notify_off, notify_mul;
-    bool has_common, has_notify;
-};
-
-static volatile u8* g_vc = nullptr;
-static VirtQueue g_ctrlq{};
-static bool g_virtio = false;
-static u32 g_virtioW = 0, g_virtioH = 0;
-static u32 g_virtioResId = 1;
-
-static u8 vc_r8(u32 off) { return *(volatile u8*)(g_vc + off); }
-static u16 vc_r16(u32 off) { return *(volatile u16*)(g_vc + off); }
-static u32 vc_r32(u32 off) { return *(volatile u32*)(g_vc + off); }
-static void vc_w8(u32 off, u8 v) { *(volatile u8*)(g_vc + off) = v; }
-static void vc_w16(u32 off, u16 v) { *(volatile u16*)(g_vc + off) = v; }
-static void vc_w32(u32 off, u32 v) { *(volatile u32*)(g_vc + off) = v; }
-static void vc_w64(u32 off, u64 v)
+static bool virtio_gpu_init(const GpuConfig& cfg, GpuDriverMode* out)
 {
-    *(volatile u32*)(g_vc + off) = (u32)v;
-    *(volatile u32*)(g_vc + off + 4) = (u32)(v >> 32);
-}
-
-static u64 pci_bar_addr(const PciDev& d, u8 idx)
-{
-    if (idx >= 6) return 0;
-    u32 lo = pci_read32(d.bus, d.dev, d.fn, (u8)(0x10 + idx * 4));
-    if (lo & 0x1)
-        return (u64)(lo & ~0x3u);
-    u64 a = (u64)(lo & ~0xFu);
-    if ((lo & 0x6) == 0x4 && idx < 5) {
-        u32 hi = pci_read32(d.bus, d.dev, d.fn, (u8)(0x10 + (idx + 1) * 4));
-        a |= (u64)hi << 32;
-    }
-    return a;
-}
-
-static bool virtio_caps(const PciDev& d, VirtioCaps* c)
-{
-    memset(c, 0, sizeof(*c));
-    u8 ptr = (u8)(pci_read32(d.bus, d.dev, d.fn, 0x34) & 0xFC);
-    if (!ptr)
-        return false;
-    for (int guard = 0; ptr && guard < 64; ++guard) {
-        u32 dw = pci_read32(d.bus, d.dev, d.fn, ptr);
-        u8 id = (u8)(dw & 0xFF);
-        u8 next = (u8)((dw >> 8) & 0xFC);
-        if (id == 0x09) {
-            u8 type = (u8)((dw >> 24) & 0xFF);
-            u32 barField = pci_read32(d.bus, d.dev, d.fn, (u8)(ptr + 4));
-            u8 bar = (u8)(barField & 0xFF);
-            u32 off = pci_read32(d.bus, d.dev, d.fn, (u8)(ptr + 8));
-            if (type == 1) {
-                c->has_common = true;
-                c->common_bar = bar;
-                c->common_off = off;
-            } else if (type == 2) {
-                c->has_notify = true;
-                c->notify_bar = bar;
-                c->notify_off = off;
-                c->notify_mul = pci_read32(d.bus, d.dev, d.fn, (u8)(ptr + 16));
-            }
-        }
-        ptr = next;
-    }
-    return c->has_common && c->has_notify;
-}
-
-static bool vq_setup(VirtQueue* q, u16 index)
-{
-    vc_w16(VC_Q_SELECT, index);
-    u16 max = vc_r16(VC_Q_SIZE);
-    if (!max)
-        return false;
-    u16 size = max > 64 ? 64 : max;
-    q->size = size;
-    q->desc = (VqDesc*)kmalloc_aligned(sizeof(VqDesc) * size, 16);
-    q->avail = (VqAvail*)kmalloc_aligned(4 + 2 * size + 2, 2);
-    q->used = (VqUsed*)kmalloc_aligned(4 + 8 * size + 2, 4);
-    if (!q->desc || !q->avail || !q->used)
-        return false;
-    memset(q->desc, 0, sizeof(VqDesc) * size);
-    memset(q->avail, 0, 4 + 2 * size + 2);
-    memset(q->used, 0, 4 + 8 * size + 2);
-    q->last_used = 0;
-
-    vc_w64(VC_Q_DESC, (u64)(usize)q->desc);
-    vc_w64(VC_Q_AVAIL, (u64)(usize)q->avail);
-    vc_w64(VC_Q_USED, (u64)(usize)q->used);
-
-    u16 noff = vc_r16(VC_Q_NOFF);
-    (void)noff;
-    q->notify = nullptr;                // caller recomputes with the multiplier
-    vc_w16(VC_Q_ENABLE, 1);
-    return true;
-}
-
-static bool vq_send(VirtQueue* q, const void* cmd, u32 cmdLen,
-                    void* resp, u32 respLen)
-{
-    if (!q || !q->desc || !q->avail || !q->used)
-        return false;
-    q->desc[0].addr = (u64)(usize)cmd;
-    q->desc[0].len = cmdLen;
-    q->desc[0].flags = VIRTQ_DESC_F_NEXT;
-    q->desc[0].next = 1;
-    q->desc[1].addr = (u64)(usize)resp;
-    q->desc[1].len = respLen;
-    q->desc[1].flags = VIRTQ_DESC_F_WRITE;
-    q->desc[1].next = 0;
-
-    u16 slot = (u16)(q->avail->idx % q->size);
-    q->avail->ring[slot] = 0;
-    outb(0x80, 0);
-    ++q->avail->idx;
-    outb(0x80, 0);
-    if (q->notify)
-        *q->notify = 0;
-    outb(0x80, 0);
-
-    u64 start = TimerTicks();
-    while (q->used->idx == q->last_used) {
-        if (TimerTicks() - start > 300) {  // 3 seconds
-            serial_printf("GPU: vq timeout avail=%u used=%u last=%u\n",
-                          q->avail->idx, q->used->idx, q->last_used);
-            return false;
-        }
-        outb(0x80, 0);
-    }
-    ++q->last_used;
-    outb(0x80, 0);
-    return true;
-}
-
-static bool vg_cmd(u32 type, const void* req, u32 reqLen, void* resp, u32 respLen)
-{
-    VgHdr* h = (VgHdr*)resp;
-    memset(resp, 0, respLen);
-    if (!vq_send(&g_ctrlq, req, reqLen, resp, respLen))
-        return false;
-    if ((h->type & 0xFF00) != 0x1100) {
-        serial_printf("GPU: vg cmd %04X -> resp %04X\n", type, h->type);
+    VirtioGpuMode m{};
+    if (!VirtioGpuInit(cfg.width, cfg.height, &m)) {
+        serial_printf("GPU: virtio-gpu bring-up failed (%s)\n",
+                      VirtioGpuStatus());
         return false;
     }
-    return true;
-}
+    g_virtioActive = true;
+    g_virtioW = m.width;
+    g_virtioH = m.height;
 
-static bool virtio_gpu_init(const PciDev& d, const GpuConfig& cfg,
-                            GpuDriverMode* out)
-{
-    VirtioCaps caps;
-    if (!virtio_caps(d, &caps)) {
-        serial_printf("GPU: virtio caps missing\n");
-        return false;
-    }
-
-    u64 commonBase = pci_bar_addr(d, caps.common_bar);
-    u64 notifyBase = pci_bar_addr(d, caps.notify_bar);
-    if (!commonBase || !notifyBase)
-        return false;
-    if (!PagingMapIdentity(commonBase, 0x10000) ||
-        !PagingMapIdentity(notifyBase, 0x10000)) {
-        serial_printf("GPU: virtio BAR mapping failed\n");
-        return false;
-    }
-    g_vc = (volatile u8*)(usize)(commonBase + caps.common_off);
-
-    vc_w8(VC_STATUS, 0);
-    for (int i = 0; i < 10000 && vc_r8(VC_STATUS) != 0; ++i)
-        outb(0x80, 0);
-
-    vc_w8(VC_STATUS, 1);                // ACKNOWLEDGE
-    vc_w8(VC_STATUS, 1 | 2);            // + DRIVER
-
-    vc_w32(VC_DFSELECT, 0);
-    (void)vc_r32(VC_DF);
-    vc_w32(VC_DFSELECT, 1);
-    u32 devHi = vc_r32(VC_DF);
-
-    vc_w32(VC_GFSELECT, 0);
-    vc_w32(VC_GF, 0);
-    vc_w32(VC_GFSELECT, 1);
-    vc_w32(VC_GF, devHi & 1);           // VIRTIO_F_VERSION_1
-
-    vc_w8(VC_STATUS, 1 | 2 | 8);        // FEATURES_OK
-    if (!(vc_r8(VC_STATUS) & 8)) {
-        serial_printf("GPU: virtio FEATURES_OK rejected (status %u)\n",
-                      vc_r8(VC_STATUS));
-        return false;
-    }
-
-    if (!vq_setup(&g_ctrlq, 0)) {
-        serial_printf("GPU: virtio control queue setup failed\n");
-        return false;
-    }
-    vc_w16(VC_Q_SELECT, 0);
-    u16 noff = vc_r16(VC_Q_NOFF);
-    g_ctrlq.notify = (volatile u16*)(usize)(notifyBase + caps.notify_off +
-                                            (u64)noff * caps.notify_mul);
-
-    vc_w8(VC_STATUS, 1 | 2 | 8 | 4);    // DRIVER_OK
-
-    u32 w = cfg.width, h = cfg.height;
-    if (w < 320 || h < 200 || w > 4096 || h > 4096) {
-        w = 1920;
-        h = 1080;
-    }
-
-    u8 resp[512];
-    VgHdr info{};
-    info.type = VG_CMD_GET_DISPLAY_INFO;
-    if (vg_cmd(VG_CMD_GET_DISPLAY_INFO, &info, sizeof(info),
-               resp, sizeof(VgRespDisplay))) {
-        VgRespDisplay* di = (VgRespDisplay*)resp;
-        for (int i = 0; i < 16; ++i) {
-            if (di->pmodes[i].enabled) {
-                serial_printf("GPU: virtio scanout %d %ux%u\n", i,
-                              di->pmodes[i].r.w, di->pmodes[i].r.h);
-                break;
-            }
-        }
-    } else {
-        serial_printf("GPU: virtio display-info failed\n");
-    }
-    serial_printf("GPU: virtio creating %ux%u resource\n", w, h);
-
-    u8* surface = (u8*)kmalloc_aligned((usize)w * h * 4, 4096);
-    if (!surface) {
-        serial_printf("GPU: virtio surface allocation failed\n");
-        return false;
-    }
-    memset(surface, 0, (usize)w * h * 4);
-
-    VgCreate2D create{};
-    create.hdr.type = VG_CMD_RESOURCE_CREATE_2D;
-    create.resource_id = g_virtioResId;
-    create.format = VG_FORMAT_B8G8R8X8;
-    create.width = w;
-    create.height = h;
-    if (!vg_cmd(VG_CMD_RESOURCE_CREATE_2D, &create, sizeof(create),
-                resp, sizeof(VgHdr))) {
-        serial_printf("GPU: virtio resource create failed\n");
-        return false;
-    }
-
-    struct {
-        VgAttach a;
-        VgMemEntry e;
-    } attach{};
-    attach.a.hdr.type = VG_CMD_RESOURCE_ATTACH;
-    attach.a.resource_id = g_virtioResId;
-    attach.a.nr_entries = 1;
-    attach.e.addr = (u64)(usize)surface;
-    attach.e.length = w * h * 4;
-    if (!vg_cmd(VG_CMD_RESOURCE_ATTACH, &attach, sizeof(attach),
-                resp, sizeof(VgHdr))) {
-        serial_printf("GPU: virtio attach backing failed\n");
-        return false;
-    }
-
-    VgSetScanout scan{};
-    scan.hdr.type = VG_CMD_SET_SCANOUT;
-    scan.r.w = w;
-    scan.r.h = h;
-    scan.scanout_id = 0;
-    scan.resource_id = g_virtioResId;
-    if (!vg_cmd(VG_CMD_SET_SCANOUT, &scan, sizeof(scan), resp, sizeof(VgHdr))) {
-        serial_printf("GPU: virtio set scanout failed\n");
-        return false;
-    }
-
-    g_virtio = true;
-    g_virtioW = w;
-    g_virtioH = h;
-
-    out->fb_phys = (u64)(usize)surface;
-    out->surface = surface;
-    out->width = w;
-    out->height = h;
-    out->pitch = w * 4;
-    out->format = 1;
+    out->fb_phys = m.surfacePhys;
+    out->surface = m.surface;
+    out->width = m.width;
+    out->height = m.height;
+    out->pitch = m.stride;
+    out->format = 1;                    // BGRX, matches B8G8R8X8_UNORM
     out->bpp = 32;
     copy_str(out->name, sizeof(out->name), "Virtio-GPU (2D)");
-    serial_printf("GPU: virtio-gpu %ux%ux32 fb=%p\n", w, h, (void*)surface);
+    serial_printf("GPU: virtio-gpu %ux%u pitch=%u fb=%p resource=%u\n",
+                  out->width, out->height, out->pitch,
+                  (void*)(usize)out->fb_phys, m.resourceId);
     return true;
-}
-
-static void virtio_present()
-{
-    if (!g_virtio)
-        return;
-    u8 resp[64];
-    VgTransfer t{};
-    t.hdr.type = VG_CMD_TRANSFER_TO_HOST_2D;
-    t.r.w = g_virtioW;
-    t.r.h = g_virtioH;
-    t.offset = 0;
-    t.resource_id = g_virtioResId;
-    vg_cmd(VG_CMD_TRANSFER_TO_HOST_2D, &t, sizeof(t), resp, sizeof(VgHdr));
-
-    VgFlush f{};
-    f.hdr.type = VG_CMD_RESOURCE_FLUSH;
-    f.r.w = g_virtioW;
-    f.r.h = g_virtioH;
-    f.resource_id = g_virtioResId;
-    vg_cmd(VG_CMD_RESOURCE_FLUSH, &f, sizeof(f), resp, sizeof(VgHdr));
 }
 
 // ---------------------------------------------------------------------------
@@ -938,16 +545,10 @@ bool GpuDriverInit(const GpuConfig& cfg, GpuDriverMode* out)
                       str_ieq(cfg.driver, "virtio") ||
                       str_ieq(cfg.driver, "virtio-gpu");
     if (wantVirtio) {
-        PciDev d;
-        if (pci_find(VIRTIO_VENDOR, VIRTIO_GPU_MODERN, &d)) {
-            pci_enable(&d);
-            if (virtio_gpu_init(d, cfg, out)) {
-                copy_str(g_activeName, sizeof(g_activeName), out->name);
-                g_activeDev = d;
-                g_hasActive = true;
-                return true;
-            }
-            serial_printf("GPU: virtio-gpu found but init failed\n");
+        if (virtio_gpu_init(cfg, out)) {
+            copy_str(g_activeName, sizeof(g_activeName), out->name);
+            g_hasActive = true;
+            return true;
         }
     }
 
@@ -991,8 +592,16 @@ bool GpuDriverSetMode(u32 width, u32 height, u32 bpp)
 
 bool GpuDriverPresentFrame()
 {
-    if (!g_virtio)
+    if (!g_virtioActive)
         return false;
-    virtio_present();
+    VirtioGpuFlush(0, 0, (int)g_virtioW, (int)g_virtioH);
+    return true;
+}
+
+bool GpuDriverPresentFrameRect(int x, int y, int w, int h)
+{
+    if (!g_virtioActive)
+        return false;
+    VirtioGpuFlush(x, y, w, h);
     return true;
 }

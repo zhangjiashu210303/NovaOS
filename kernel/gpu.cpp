@@ -208,7 +208,7 @@ void GpuPresentRect(int x, int y, int w, int h)
     for (int yy = y1; yy < y2; ++yy)
         memcpy(dst + (usize)yy * g_nativePitch + (usize)x1 * 4,
                src + (usize)yy * g_stride + x1, rowBytes);
-    GpuDriverPresentFrame();
+    GpuDriverPresentFrameRect(x1, y1, x2 - x1, y2 - y1);
 }
 
 void GpuClear(u32 color)

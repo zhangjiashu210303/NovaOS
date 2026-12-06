@@ -320,6 +320,10 @@ static void run_command(const char* line)
             format(b, sizeof(b), "  %s", VirtioLine(i));
             emit(b);
         }
+        char g[160];
+        format(g, sizeof(g), "  virtio-gpu: %s%s", VirtioGpuStatus(),
+               VirtioGpuReady() ? " (scanout active)" : "");
+        emit(g);
     }
     else if (strcmp(cmd, "office") == 0 || strcmp(cmd, "word") == 0)
         run_exec("OFFICE.EXE");
