@@ -19,7 +19,9 @@ extern "C" {
 static WmWindow g_windows[WM_MAX_WINDOWS];
 static int g_screenW = 1920, g_screenH = 1080;
 static int g_zCounter = 0;
-static int g_defaultZ[WM_KIND_COUNT] = { 10, 11, 12, 13, 14 };
+static int g_defaultZ[WM_KIND_COUNT] = { 10, 11, 12, 13, 14, 15, 16, 17 };
+static bool g_everOpened[WM_KIND_COUNT];    // tracks first-open for tip badges
+static int  g_snapTarget = 0;                // 0 none, 1 left, 2 right, 3 max
 
 struct AppSurface {
     bool used;
@@ -122,11 +124,20 @@ void WmInit(int screenW, int screenH)
     if (fh < 420) fh = 420;
     WmCreate(WM_FILES, "文件资源管理器", (g_screenW - fw) / 2,
              (g_screenH - barH - fh) / 2, fw, fh);
+    // Settings window, sized like the reference Settings app.
+    int sw = g_screenW < 1440 ? g_screenW - 80 : (g_screenW * 2) / 3;
+    int sh = g_screenH < 800 ? g_screenH - barH - 60 : (g_screenH - barH) * 4 / 5;
+    if (sw < 560) sw = 560;
+    if (sh < 400) sh = 400;
+    WmCreate(WM_SETTINGS, "设置", (g_screenW - sw) / 2,
+             (g_screenH - barH - sh) / 2, sw, sh);
     // Only the terminal starts visible; the other views open from the bar.
     for (int k = 1; k < WM_KIND_COUNT; ++k) {
         if (k == WM_APP) continue;
-        g_windows[WmIndexByKind(k)].minimized = true;
+        int idx = WmIndexByKind(k);
+        if (idx >= 0) g_windows[idx].minimized = true;
     }
+    for (int k = 0; k < WM_KIND_COUNT; ++k) g_everOpened[k] = true;
     WmFocus(WmIndexByKind(WM_TERMINAL));
 }
 
@@ -161,6 +172,7 @@ void WmOpen(int kind)
     }
     if (idx >= 0) {
         g_windows[idx].minimized = false;
+        if (kind >= 0 && kind < WM_KIND_COUNT) g_everOpened[kind] = true;
         WmFocus(idx);
     }
 }
@@ -243,6 +255,82 @@ static void close_window(int idx)
     if (front >= 0) WmFocus(front);
 }
 
+// ---------------------------------------------------------------------------
+// Snap assist.  Dragging a window to the left/right edge reserves half the
+// work area; dragging it to the top maximises.  The same target drives a
+// translucent preview so the drop result is obvious before releasing.
+// ---------------------------------------------------------------------------
+static int snap_at(int mx, int my)
+{
+    const int edge = g_screenW < 1440 ? 10 : 14;
+    const int workH = g_screenH - WmTaskbarHeight();
+    if (my <= edge) return 3;                        // top -> maximise
+    if (mx <= edge) return 1;                        // left half
+    if (mx >= g_screenW - edge) return 2;            // right half
+    (void)workH;
+    return 0;
+}
+
+static void apply_snap(int idx, int target)
+{
+    if (idx < 0 || idx >= WM_MAX_WINDOWS) return;
+    WmWindow& w = g_windows[idx];
+    int workH = g_screenH - WmTaskbarHeight();
+    if (target == 3) {
+        if (!w.maximized) toggle_maximise(idx);
+        return;
+    }
+    if (w.maximized) {                               // restore geometry first
+        w.x = w.rx; w.y = w.ry; w.w = w.rw; w.h = w.rh;
+        w.maximized = false;
+    }
+    int half = g_screenW / 2;
+    w.x = (target == 1) ? 0 : half;
+    w.y = 0;
+    w.w = (target == 1) ? half : g_screenW - half;
+    w.h = workH;
+}
+
+int WmSnapTarget() { return g_snapTarget; }
+
+void WmDrawSnapPreview()
+{
+    if (!g_snapTarget) return;
+    int workH = g_screenH - WmTaskbarHeight();
+    int x, y, w, h;
+    if (g_snapTarget == 3) { x = 0; y = 0; w = g_screenW; h = workH; }
+    else if (g_snapTarget == 1) { x = 0; y = 0; w = g_screenW / 2; h = workH; }
+    else { x = g_screenW / 2; y = 0; w = g_screenW - g_screenW / 2; h = workH; }
+    GpuFillRectAlpha(x + 4, y + 4, w - 8, h - 8, GpuColor(120, 190, 235), 48);
+    GpuDrawRect(x + 4, y + 4, w - 8, h - 8, GpuColor(150, 215, 255), 2);
+}
+
+bool WmNeverOpened(int kind)
+{
+    return kind >= 0 && kind < WM_KIND_COUNT && !g_everOpened[kind];
+}
+
+void WmShowDesktop()
+{
+    for (int i = 0; i < WM_MAX_WINDOWS; ++i)
+        if (g_windows[i].used) g_windows[i].minimized = true;
+    g_snapTarget = 0;
+}
+
+bool WmClientRect(int kind, int* x, int* y, int* w, int* h)
+{
+    int idx = WmIndexByKind(kind);
+    if (idx < 0) return false;
+    WmWindow& win = g_windows[idx];
+    int radius = g_screenW < 1440 ? 8 : 12;
+    int inset = radius - 2;
+    if (x) *x = win.x + inset;
+    if (y) *y = win.y + WmTitleHeight();
+    if (w) *w = win.w - 2 * inset;
+    if (h) *h = win.h - WmTitleHeight() - inset;
+    return true;
+}
+
 bool WmMouse(int mx, int my, u8 buttons, u8 prevButtons)
 {
     bool down = (buttons & 1) && !(prevButtons & 1);
@@ -251,12 +339,16 @@ bool WmMouse(int mx, int my, u8 buttons, u8 prevButtons)
     bool changed = false;
 
     if (up && g_drag != DRAG_NONE) {
+        if (g_drag == DRAG_MOVE && g_dragWin >= 0 && g_snapTarget)
+            apply_snap(g_dragWin, g_snapTarget);
+        g_snapTarget = 0;
         g_drag = DRAG_NONE;
         g_dragWin = -1;
         changed = true;
     }
 
     if (held && g_drag == DRAG_MOVE && g_dragWin >= 0) {
+        g_snapTarget = snap_at(mx, my);
         WmWindow& w = g_windows[g_dragWin];
         if (!w.maximized) {
             int nx = g_origX + mx - g_dragStartX;
@@ -377,6 +469,54 @@ static void glyph_close(int x, int y, int bw, u32 col)
     GpuDrawLine(cx + r, cy - r, cx - r, cy + r, col);
 }
 
+// Small kind-specific glyph drawn at the left edge of the title bar.
+void WmTitleGlyph(int kind, int x, int y, int size, u32 col)
+{
+    int cx = x + size / 2, cy = y + size / 2, r = size / 3;
+    switch (kind) {
+    case WM_TERMINAL:
+        GpuDrawRect(x + 2, y + 2, size - 4, size - 4, col, 1);
+        GpuDrawLine(cx - r + 1, cy - r / 2, cx, cy, col);
+        GpuDrawLine(cx, cy, cx - r + 1, cy + r / 2, col);
+        GpuDrawLine(cx + 1, cy + r / 2, cx + r, cy + r / 2, col);
+        break;
+    case WM_FILES:
+        GpuFillRect(x + 2, cy - r / 2, size - 4, r + 2, col);
+        GpuFillRect(x + 2, cy - r / 2 - 2, size / 2, 3, col);
+        break;
+    case WM_BROWSER:
+        GpuFillCircle(cx, cy, r, col);
+        GpuDrawLine(cx - r, cy, cx + r, cy, GpuColor(32, 32, 32));
+        GpuDrawLine(cx, cy - r, cx, cy + r, GpuColor(32, 32, 32));
+        break;
+    case WM_WIFI:
+        for (int b = 0; b < 3; ++b)
+            GpuFillRect(cx - r, cy + r - 2 - b * 3, 2 + b * 3, 2, col);
+        GpuFillCircle(cx, cy + r, 2, col);
+        break;
+    case WM_SETTINGS:
+        GpuFillCircle(cx, cy, r - 1, col);
+        GpuFillCircle(cx, cy, r / 2, GpuColor(32, 32, 32));
+        for (int a = 0; a < 4; ++a) {
+            int ox = (a & 1) ? r : -r, oy = (a & 2) ? r : -r;
+            GpuFillRect(cx + ox - 1, cy + oy - 1, 3, 3, col);
+        }
+        break;
+    case WM_SYSTEM:
+        GpuDrawLine(cx - r, cy + r / 2, cx, cy - r, col);
+        GpuDrawLine(cx, cy - r, cx + r, cy + r / 2, col);
+        break;
+    case WM_3D:
+        GpuDrawRect(cx - r, cy - r, r * 2, r * 2, col, 1);
+        GpuDrawLine(cx - r, cy - r, cx - r / 2, cy - r - 2, col);
+        GpuDrawLine(cx + r, cy - r, cx + r / 2, cy - r - 2, col);
+        break;
+    default:
+        GpuFillCircle(cx, cy, r - 1, col);
+        break;
+    }
+}
+
 void WmDrawAll(int mx, int my, WmPaintFn paint)
 {
     for (int z = 0; z <= g_zCounter; ++z) {
@@ -421,8 +561,11 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
                 GpuResetClip();
             }
 
-            // Title text.
-            int tx = w.x + radius + 4;
+            // Title glyph + text.
+            int glyphSize = th - 12;
+            int gx = w.x + radius + 2;
+            WmTitleGlyph(w.kind, gx, w.y + 6, glyphSize, GpuColor(150, 190, 225));
+            int tx = gx + glyphSize + 6;
             int ty = w.y + (th - GpuTextHeight()) / 2;
             GpuDrawText(w.title, tx, ty, GpuColor(226, 230, 236));
 

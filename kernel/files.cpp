@@ -25,6 +25,37 @@ static int     g_hist[16];
 static int     g_histN = 0, g_histP = -1;
 static bool    g_grid = true;
 
+// --- Explorer interaction state -------------------------------------------
+static int     g_sort = 0;          // 0 name, 1 size, 2 type
+static bool    g_sortAsc = true;
+static char    g_search[64];        // active search filter (UTF-8 safe enough)
+static bool    g_searchFocus = false;
+static int     g_lastX = 0, g_lastY = 0, g_lastW = 0, g_lastH = 0;
+
+enum OvKind { OV_NONE = 0, OV_MENU, OV_PROPS };
+static OvKind  g_overlay = OV_NONE;
+static int     g_menuX = 0, g_menuY = 0, g_menuW = 0, g_menuH = 0;
+static int     g_menuSel = -1;      // item the menu was opened on
+static int     g_menuHover = -1;
+
+static char    g_clipName[64];      // clipboard payload
+static int     g_clipIcon = ICON_FILE;
+static u64     g_clipSize = 0;
+static bool    g_clipValid = false;
+static bool    g_clipCut = false;
+
+struct ExtraEntry { FEntry e; int view; };
+static ExtraEntry g_extras[16];
+static int        g_extraCount = 0;
+
+struct NamedList { char items[64][64]; int count; };
+static NamedList g_trash;
+static NamedList g_hidden;          // locally "deleted" names, hidden from view
+
+struct NameOverride { char from[64]; char to[64]; };
+static NameOverride g_names[32];
+static int          g_nameCount = 0;
+
 static const char* view_name(int v)
 {
     switch (v) {
@@ -96,51 +127,137 @@ static bool wants(int view, const char* name)
     }
 }
 
+static bool name_hidden(const char* name)
+{
+    for (int i = 0; i < g_hidden.count; ++i)
+        if (strcmp(g_hidden.items[i], name) == 0) return true;
+    return false;
+}
+
+static const char* display_name(const char* name)
+{
+    for (int i = 0; i < g_nameCount; ++i)
+        if (strcmp(g_names[i].from, name) == 0) return g_names[i].to;
+    return name;
+}
+
+static bool search_match(const char* name)
+{
+    if (!g_search[0]) return true;
+    // Case-insensitive ASCII substring; CJK is matched byte-for-byte.
+    const char* n = name;
+    const char* h = g_search;
+    while (*h) {
+        char a = *h >= 'A' && *h <= 'Z' ? (char)(*h + 32) : *h;
+        if (!*n) return false;
+        char b = *n >= 'A' && *n <= 'Z' ? (char)(*n + 32) : *n;
+        if (a != b) return false;
+        ++h; ++n;
+    }
+    // If the user typed a prefix, also allow a substring match.
+    const char* full = name;
+    while (*full) {
+        char a = g_search[0] >= 'A' && g_search[0] <= 'Z' ? (char)(g_search[0] + 32) : g_search[0];
+        char b = *full >= 'A' && *full <= 'Z' ? (char)(*full + 32) : *full;
+        if (a == b) {
+            const char* p = g_search, *q = full;
+            bool ok = true;
+            while (*p && *q) {
+                char ca = *p >= 'A' && *p <= 'Z' ? (char)(*p + 32) : *p;
+                char cb = *q >= 'A' && *q <= 'Z' ? (char)(*q + 32) : *q;
+                if (ca != cb) { ok = false; break; }
+                ++p; ++q;
+            }
+            if (ok && !*p) return true;
+        }
+        ++full;
+    }
+    return true;
+}
+
+static void add_visible(const char* name, u64 size, int icon, int target)
+{
+    if (!name || name_hidden(name) || !search_match(name)) return;
+    add_entry(display_name(name), size, icon, target);
+}
+
+static void sort_entries()
+{
+    for (int i = 1; i < g_count; ++i) {
+        FEntry cur = g_entries[i];
+        int j = i - 1;
+        while (j >= 0) {
+            FEntry& prev = g_entries[j];
+            bool before = false;
+            if (g_sort == 1) before = g_sortAsc ? cur.size < prev.size : cur.size > prev.size;
+            else if (g_sort == 2) {
+                int a = icon_for(cur.name), b = icon_for(prev.name);
+                before = g_sortAsc ? a < b : a > b;
+            } else {
+                int c = strcmp(cur.name, prev.name);
+                before = g_sortAsc ? c < 0 : c > 0;
+            }
+            if (!before) break;
+            g_entries[j + 1] = prev;
+            --j;
+        }
+        g_entries[j + 1] = cur;
+    }
+}
+
 static void refresh()
 {
     g_count = 0;
     g_sel = -1;
     switch (g_view) {
     case FV_COMPUTER:
-        add_entry("下载", 0, ICON_DOWNLOAD, FV_DOWNLOADS);
-        add_entry("文档", 0, ICON_DOCUMENTS, FV_DOCS);
-        add_entry("图片", 0, ICON_PICTURES, FV_IMAGES);
-        add_entry("音乐", 0, ICON_MUSIC, FV_MUSIC);
-        add_entry("视频", 0, ICON_VIDEO, FV_VIDEO);
-        add_entry("回收站", 0, ICON_RECYCLE, FV_TRASH);
-        add_entry("系统 (C:)", 0, ICON_DRIVE, -1);
-        add_entry("软件 (D:)", 0, ICON_DRIVE, -1);
-        add_entry("NOVAOS (F:)", 0, ICON_DRIVE, FV_BOOT);
-        add_entry("NOVA-DATA (G:)", 0, ICON_DRIVE, FV_NTFS);
+        add_visible("下载", 0, ICON_DOWNLOAD, FV_DOWNLOADS);
+        add_visible("文档", 0, ICON_DOCUMENTS, FV_DOCS);
+        add_visible("图片", 0, ICON_PICTURES, FV_IMAGES);
+        add_visible("音乐", 0, ICON_MUSIC, FV_MUSIC);
+        add_visible("视频", 0, ICON_VIDEO, FV_VIDEO);
+        add_visible("回收站", 0, ICON_RECYCLE, FV_TRASH);
+        add_visible("系统 (C:)", 0, ICON_DRIVE, -1);
+        add_visible("软件 (D:)", 0, ICON_DRIVE, -1);
+        add_visible("NOVAOS (F:)", 0, ICON_DRIVE, FV_BOOT);
+        add_visible("NOVA-DATA (G:)", 0, ICON_DRIVE, FV_NTFS);
         break;
     case FV_BOOT:
         for (int i = 0; i < BootFsCount(); ++i)
-            add_entry(BootFsName(i), BootFsSize(i), icon_for(BootFsName(i)), -1);
+            add_visible(BootFsName(i), BootFsSize(i), icon_for(BootFsName(i)), -1);
         break;
     case FV_NTFS: {
         char names[128][64];
         u64 sizes[128];
         int n = NtfsRootSnapshot(names, sizes, 128);
         for (int i = 0; i < n; ++i)
-            add_entry(names[i], sizes[i], icon_for(names[i]), -1);
+            add_visible(names[i], sizes[i], icon_for(names[i]), -1);
         break;
     }
     case FV_TRASH:
+        for (int i = 0; i < g_trash.count; ++i)
+            add_visible(g_trash.items[i], 0, ICON_FILE, -1);
         break;
     default:
         for (int i = 0; i < BootFsCount(); ++i)
             if (wants(g_view, BootFsName(i)))
-                add_entry(BootFsName(i), BootFsSize(i), icon_for(BootFsName(i)), -1);
+                add_visible(BootFsName(i), BootFsSize(i), icon_for(BootFsName(i)), -1);
         {
             char names[128][64];
             u64 sizes[128];
             int n = NtfsRootSnapshot(names, sizes, 128);
             for (int i = 0; i < n; ++i)
                 if (wants(g_view, names[i]))
-                    add_entry(names[i], sizes[i], icon_for(names[i]), -1);
+                    add_visible(names[i], sizes[i], icon_for(names[i]), -1);
         }
         break;
     }
+    // Pasted items live in the view they were pasted into.
+    for (int i = 0; i < g_extraCount; ++i)
+        if (g_extras[i].view == g_view && search_match(g_extras[i].e.name))
+            add_entry(g_extras[i].e.name, g_extras[i].e.size,
+                      g_extras[i].e.icon, -1);
+    sort_entries();
 }
 
 void FilesInit()
@@ -178,6 +295,7 @@ struct FLayout {
     int cellW, cellH, cols;
     int backX, fwdX, upX, refreshX, navBtnW;
     int crumbX, crumbW, searchX, searchW;
+    int listRowH, nameX, sizeX, typeX;   // details-list view
 };
 
 static void layout(int x, int y, int w, int h, FLayout& L)
@@ -209,6 +327,12 @@ static void layout(int x, int y, int w, int h, FLayout& L)
     L.searchX = x + w - L.searchW - 8;
     L.crumbW = L.searchX - L.crumbX - 10;
     if (L.crumbW < 60) L.crumbW = 60;
+    L.listRowH = L.fh + 12;
+    L.nameX = L.gx + 30;
+    L.sizeX = L.gx + L.gw - 150;
+    L.typeX = L.gx + L.gw - 80;
+    if (L.sizeX < L.nameX + 40) L.sizeX = L.nameX + 40;
+    if (L.typeX < L.sizeX + 40) L.typeX = L.sizeX + 40;
 }
 
 // UTF-8 aware truncation: never split a multi-byte character.
@@ -335,8 +459,56 @@ static void draw_nav_pane(const FLayout& L, int mx, int my)
     }
 }
 
+static void draw_list(const FLayout& L, int mx, int my)
+{
+    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.gh + 4, GpuColor(27, 27, 30));
+    // Column header.
+    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.listRowH, GpuColor(38, 38, 42));
+    const char* sortMark = g_sortAsc ? "^" : "v";
+    char head[64];
+    format(head, sizeof(head), "名称 %s", g_sort == 0 ? sortMark : "");
+    GpuDrawText(head, L.nameX - 22, L.gy - 2, GpuColor(185, 192, 200));
+    format(head, sizeof(head), "大小 %s", g_sort == 1 ? sortMark : "");
+    GpuDrawText(head, L.sizeX, L.gy - 2, GpuColor(185, 192, 200));
+    format(head, sizeof(head), "类型 %s", g_sort == 2 ? sortMark : "");
+    GpuDrawText(head, L.typeX, L.gy - 2, GpuColor(185, 192, 200));
+    GpuFillRect(L.gx - 8, L.gy + L.listRowH - 5, L.gw + 8, 1, GpuColor(58, 58, 64));
+
+    int y0 = L.gy + L.listRowH - 2;
+    for (int i = 0; i < g_count; ++i) {
+        int ry = y0 + i * L.listRowH;
+        if (ry > L.gy + L.gh) break;
+        bool sel = i == g_sel;
+        bool hover = mx >= L.gx - 8 && mx < L.gx + L.gw &&
+                     my >= ry && my < ry + L.listRowH;
+        if (sel || hover)
+            GpuFillRect(L.gx - 8, ry, L.gw + 8, L.listRowH,
+                        sel ? GpuColor(45, 82, 110) : GpuColor(50, 51, 56));
+        IconDraw(g_entries[i].icon, L.gx - 4, ry + 1, L.listRowH - 4);
+        char name[64];
+        fit_px(g_entries[i].name, name, sizeof(name), L.sizeX - L.nameX - 8);
+        GpuDrawText(name, L.nameX, ry + (L.listRowH - L.fh) / 2,
+                    sel ? GpuColor(240, 248, 255) : GpuColor(214, 220, 226));
+        char sz[24];
+        if (g_entries[i].target < 0 && g_entries[i].size)
+            format(sz, sizeof(sz), "%u KB", (unsigned)(g_entries[i].size / 1024));
+        else
+            format(sz, sizeof(sz), "%s", g_entries[i].target >= 0 ? "文件夹" : "—");
+        GpuDrawText(sz, L.sizeX, ry + (L.listRowH - L.fh) / 2,
+                    GpuColor(176, 184, 192));
+        const char* type = icon_for(g_entries[i].name) == ICON_IMAGE ? "图像" :
+                           icon_for(g_entries[i].name) == ICON_DOCUMENTS ? "文档" :
+                           g_entries[i].target >= 0 ? "文件夹" : "文件";
+        GpuDrawText(type, L.typeX, ry + (L.listRowH - L.fh) / 2,
+                    GpuColor(176, 184, 192));
+    }
+    if (!g_count)
+        GpuDrawText("此文件夹为空", L.gx + 10, L.gy + 10, GpuColor(140, 146, 154));
+}
+
 static void draw_grid(const FLayout& L, int mx, int my)
 {
+    if (!g_grid) { draw_list(L, mx, my); return; }
     GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.gh + 4, GpuColor(27, 27, 30));
     int iconSize = L.cellW >= 100 ? 44 : 34;
     for (int i = 0; i < g_count; ++i) {
@@ -404,11 +576,105 @@ static void draw_details(const FLayout& L, int mx, int my)
     GpuDrawText("属性", dx + 40, py + 5, GpuColor(215, 222, 230));
 }
 
+// ---------------------------------------------------------------------------
+// Context menu / properties overlay
+// ---------------------------------------------------------------------------
+struct MenuItem { int icon; const char* label; int id; };
+static const MenuItem k_itemMenu[] = {
+    { ICON_FOLDER,   "打开",        0 },
+    { ICON_CUT,      "剪切",        1 },
+    { ICON_COPY,     "复制",        2 },
+    { ICON_PASTE,    "粘贴",        3 },
+    { ICON_DELETE,   "删除",        4 },
+    { ICON_SETTINGS, "属性",        5 },
+};
+static const MenuItem k_blankMenu[] = {
+    { ICON_PLUS,     "新建文件夹",  6 },
+    { ICON_PASTE,    "粘贴",        3 },
+    { ICON_SORT,     "排序方式",    7 },
+    { ICON_REFRESH,  "刷新",        8 },
+};
+
+static int menu_count()
+{
+    return g_menuSel >= 0 ? (int)(sizeof(k_itemMenu) / sizeof(k_itemMenu[0]))
+                          : (int)(sizeof(k_blankMenu) / sizeof(k_blankMenu[0]));
+}
+
+static const MenuItem* menu_items()
+{
+    return g_menuSel >= 0 ? k_itemMenu : k_blankMenu;
+}
+
+static void draw_context_menu()
+{
+    int n = menu_count();
+    int rowH = GpuTextHeight(1) + 14;
+    int w = g_menuW, h = n * rowH + 8;
+    GpuFillRoundRect(g_menuX + 3, g_menuY + 4, w, h, 6, GpuColor(0, 0, 0));
+    GpuFillRoundRect(g_menuX, g_menuY, w, h, 6, GpuColor(48, 48, 53));
+    GpuDrawRect(g_menuX, g_menuY, w, h, GpuColor(84, 84, 92), 1);
+    const MenuItem* items = menu_items();
+    for (int i = 0; i < n; ++i) {
+        int ry = g_menuY + 4 + i * rowH;
+        if (i == g_menuHover)
+            GpuFillRoundRect(g_menuX + 3, ry, w - 6, rowH, 4, GpuColor(64, 90, 112));
+        IconDraw(items[i].icon, g_menuX + 8, ry + (rowH - 18) / 2, 18);
+        GpuDrawText(items[i].label, g_menuX + 34, ry + (rowH - GpuTextHeight(1)) / 2,
+                    GpuColor(226, 232, 238));
+    }
+}
+
+static void draw_properties(const FLayout& L, int mx, int my)
+{
+    int pw = L.gw < 460 ? L.gw - 40 : 460;
+    int ph = L.gh < 360 ? L.gh - 40 : 360;
+    int px = L.gx + (L.gw - pw) / 2;
+    int py = L.gy + (L.gh - ph) / 2;
+    GpuFillRoundRect(px + 4, py + 6, pw, ph, 8, GpuColor(0, 0, 0));
+    GpuFillRoundRect(px, py, pw, ph, 8, GpuColor(36, 36, 40));
+    GpuDrawRect(px, py, pw, ph, GpuColor(96, 96, 104), 1);
+    int th = L.fh + 24;
+    GpuFillRoundRect(px, py, pw, th, 8, GpuColor(44, 44, 49));
+    GpuDrawText("属性", px + 16, py + (th - L.fh) / 2, GpuColor(234, 238, 244));
+    int cx = px + pw - 10 - L.fh, cy = py + 8;
+    GpuDrawLine(cx, cy, cx + L.fh, cy + L.fh, GpuColor(220, 224, 230));
+    GpuDrawLine(cx + L.fh, cy, cx, cy + L.fh, GpuColor(220, 224, 230));
+
+    const FEntry* e = (g_menuSel >= 0 && g_menuSel < g_count) ? &g_entries[g_menuSel] : nullptr;
+    int iy = py + th + 20;
+    if (e) IconDraw(e->icon, px + 20, iy, 64);
+    else IconDraw(ICON_FOLDER, px + 20, iy, 64);
+    char line[192];
+    fit_px(e ? e->name : view_name(g_view), line, sizeof(line), pw - 110);
+    GpuDrawText(line, px + 96, iy + 6, GpuColor(236, 240, 246));
+    iy += 84;
+    GpuFillRect(px + 16, iy, pw - 32, 1, GpuColor(70, 70, 78));
+    iy += 14;
+    const char* rows[][2] = {
+        { "类型", e ? (icon_for(e->name) == ICON_IMAGE ? "图像文件" :
+                       icon_for(e->name) == ICON_DOCUMENTS ? "文本文档" : "文件") : "文件夹" },
+        { "位置", view_name(g_view) },
+        { "大小", e ? (e->size ? "见详细信息" : "0 KB") : "—" },
+        { "创建时间", "2026/12/06" },
+    };
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        GpuDrawText(rows[i][0], px + 20, iy, GpuColor(160, 168, 178));
+        GpuDrawText(rows[i][1], px + 96, iy, GpuColor(210, 216, 224));
+        iy += L.fh + 14;
+    }
+    int bx = px + pw - 96, by = py + ph - L.fh - 22;
+    bool hover = mx >= bx && mx < bx + 80 && my >= by && my < by + L.fh + 14;
+    GpuFillRoundRect(bx, by, 80, L.fh + 14, 5, hover ? GpuColor(80, 82, 90) : GpuColor(58, 59, 64));
+    GpuDrawText("确定", bx + 24, by + 6, GpuColor(226, 232, 238));
+}
+
 void FilesDraw(int x, int y, int w, int h, int mx, int my)
 {
     if (w < 120 || h < 100) return;
     FLayout L;
     layout(x, y, w, h, L);
+    g_lastX = x; g_lastY = y; g_lastW = w; g_lastH = h;
     GpuFillRect(x, y, w, h, GpuColor(28, 28, 31));
 
     // Navigation strip.
@@ -436,13 +702,21 @@ void FilesDraw(int x, int y, int w, int h, int mx, int my)
     char fitCrumb[96];
     fit_px(crumb, fitCrumb, sizeof(fitCrumb), L.crumbW - 12);
     GpuDrawText(fitCrumb, L.crumbX + 30, by + (L.navBtnW - L.fh) / 2, GpuColor(226, 232, 238));
-    GpuFillRoundRect(L.searchX, by + 1, L.searchW, L.navBtnW - 2, 5, GpuColor(32, 32, 35));
+    GpuFillRoundRect(L.searchX, by + 1, L.searchW, L.navBtnW - 2, 5,
+                     g_searchFocus ? GpuColor(48, 60, 72) : GpuColor(32, 32, 35));
     IconDraw(ICON_SEARCH, L.searchX + 6, by + 5, 16);
     char hint[64];
-    format(hint, sizeof(hint), "在 %s 中搜索", view_name(g_view));
+    if (g_search[0])
+        format(hint, sizeof(hint), "%s", g_search);
+    else
+        format(hint, sizeof(hint), "在 %s 中搜索", view_name(g_view));
     char fhint[48];
     fit_px(hint, fhint, sizeof(fhint), L.searchW - 30);
-    GpuDrawText(fhint, L.searchX + 26, by + (L.navBtnW - L.fh) / 2, GpuColor(150, 158, 168));
+    GpuDrawText(fhint, L.searchX + 26, by + (L.navBtnW - L.fh) / 2,
+                g_search[0] ? GpuColor(226, 232, 238) : GpuColor(150, 158, 168));
+    if (g_searchFocus)
+        GpuFillRect(L.searchX + 26 + GpuTextWidth(fhint) + 1, by + 5, 1,
+                    L.navBtnW - 10, GpuColor(180, 200, 220));
     GpuFillRect(x, y + L.navH - 1, w, 1, GpuColor(60, 60, 66));
 
     // Command bar.
@@ -476,10 +750,125 @@ void FilesDraw(int x, int y, int w, int h, int mx, int my)
            g_count, g_sel >= 0 ? "选中 " : "", g_sel >= 0 ? 1 : 0,
            (unsigned)(g_sel >= 0 ? g_entries[g_sel].size / 1024 : 0));
     GpuDrawText(status, x + 12, sy + (L.statusH - L.fh) / 2, GpuColor(165, 172, 180));
+
+    // Overlays draw last so they sit above the file grid and details pane.
+    if (g_overlay == OV_MENU) draw_context_menu();
+    else if (g_overlay == OV_PROPS) draw_properties(L, mx, my);
+}
+
+// Resolve which entry is under a point, in either view mode.
+static int entry_at(const FLayout& L, int mx, int my)
+{
+    if (mx < L.gx || mx >= L.gx + L.gw || my < L.gy || my >= L.gy + L.gh)
+        return -1;
+    if (!g_grid) {
+        int i = (my - (L.gy + L.listRowH - 2)) / L.listRowH;
+        return (i >= 0 && i < g_count) ? i : -1;
+    }
+    int col = (mx - L.gx) / L.cellW, row = (my - L.gy) / L.cellH;
+    int i = row * L.cols + col;
+    return (i >= 0 && i < g_count) ? i : -1;
+}
+
+static void cmd_copy(bool cut)
+{
+    if (g_sel < 0 || g_sel >= g_count) return;
+    FEntry& e = g_entries[g_sel];
+    strncpy(g_clipName, e.name, sizeof(g_clipName) - 1);
+    g_clipName[sizeof(g_clipName) - 1] = 0;
+    g_clipIcon = e.icon;
+    g_clipSize = e.size;
+    g_clipValid = true;
+    g_clipCut = cut;
+}
+
+static void cmd_paste()
+{
+    if (!g_clipValid || g_extraCount >= (int)(sizeof(g_extras) / sizeof(g_extras[0])))
+        return;
+    ExtraEntry& x = g_extras[g_extraCount++];
+    memset(&x, 0, sizeof(x));
+    strncpy(x.e.name, g_clipName, sizeof(x.e.name) - 1);
+    x.e.icon = g_clipIcon;
+    x.e.size = g_clipSize;
+    x.e.target = -1;
+    x.view = g_view;
+    g_clipCut = false;               // a cut becomes a copy after one paste
+    refresh();
+}
+
+static void cmd_delete()
+{
+    if (g_sel < 0 || g_sel >= g_count) return;
+    const char* name = g_entries[g_sel].name;
+    if (g_trash.count < (int)(sizeof(g_trash.items) / sizeof(g_trash.items[0]))) {
+        strncpy(g_trash.items[g_trash.count++], name, 63);
+        g_trash.items[g_trash.count - 1][63] = 0;
+    }
+    if (g_hidden.count < (int)(sizeof(g_hidden.items) / sizeof(g_hidden.items[0]))) {
+        strncpy(g_hidden.items[g_hidden.count++], name, 63);
+        g_hidden.items[g_hidden.count - 1][63] = 0;
+    }
+    refresh();
+}
+
+static void run_menu(int id)
+{
+    switch (id) {
+    case 0:                          // open
+        if (g_menuSel >= 0 && g_menuSel < g_count &&
+            g_entries[g_menuSel].target >= 0)
+            FilesOpen(g_entries[g_menuSel].target);
+        break;
+    case 1: cmd_copy(true); break;
+    case 2: cmd_copy(false); break;
+    case 3: cmd_paste(); break;
+    case 4: cmd_delete(); break;
+    case 5: g_overlay = OV_PROPS; return;
+    case 6:                          // new folder (local only)
+        if (g_extraCount < (int)(sizeof(g_extras) / sizeof(g_extras[0]))) {
+            ExtraEntry& x = g_extras[g_extraCount++];
+            memset(&x, 0, sizeof(x));
+            strcpy(x.e.name, "新建文件夹");
+            x.e.icon = ICON_FOLDER;
+            x.e.target = -1;
+            x.view = g_view;
+            refresh();
+        }
+        break;
+    case 7: FilesToggleView(); break;
+    case 8: refresh(); break;
+    }
+    g_overlay = OV_NONE;
+}
+
+// Handle a click while an overlay is on screen.  Returns true if consumed.
+static bool overlay_click(int mx, int my)
+{
+    if (g_overlay == OV_PROPS) {
+        g_overlay = OV_NONE;         // any click dismisses the dialog
+        return true;
+    }
+    if (g_overlay == OV_MENU) {
+        int n = menu_count();
+        int rowH = GpuTextHeight(1) + 14;
+        if (mx >= g_menuX && mx < g_menuX + g_menuW &&
+            my >= g_menuY && my < g_menuY + n * rowH + 8) {
+            int i = (my - g_menuY - 4) / rowH;
+            if (i >= 0 && i < n) run_menu(menu_items()[i].id);
+            else g_overlay = OV_NONE;
+        } else {
+            g_overlay = OV_NONE;     // click outside dismisses
+        }
+        return true;
+    }
+    return false;
 }
 
 void FilesClick(int mx, int my)
 {
+    if (overlay_click(mx, my)) return;
+
     int idx = WmIndexByKind(WM_FILES);
     if (idx < 0) return;
     WmWindow* win = WmAt(idx);
@@ -504,6 +893,27 @@ void FilesClick(int mx, int my)
     if (mx >= L.refreshX && mx < L.refreshX + bs && my >= by && my < by + bs) {
         refresh(); return;
     }
+    // Search box toggles keyboard focus.
+    if (mx >= L.searchX && mx < L.searchX + L.searchW &&
+        my >= by && my < by + bs) {
+        g_searchFocus = !g_searchFocus;
+        return;
+    }
+    // Command bar buttons.
+    int cy = L.y + L.navH;
+    int bh = L.cmdH - 8, bx = L.x + 8;
+    static const int cmdWidths[] = { 76, 36, 36, 36, 36, 76, 76 };
+    static const int cmdIds[] = { -1, 1, 2, 3, 4, 7, 6 };
+    for (unsigned i = 0; i < sizeof(cmdIds) / sizeof(cmdIds[0]); ++i) {
+        if (mx >= bx && mx < bx + cmdWidths[i] &&
+            my >= cy + 4 && my < cy + 4 + bh) {
+            if (cmdIds[i] == -1) run_menu(6);        // new folder
+            else run_menu(cmdIds[i]);
+            g_searchFocus = false;
+            return;
+        }
+        bx += cmdWidths[i] + 4;
+    }
     int rowH = L.fh + 12;
     int yy = L.y + L.navH + L.cmdH + 8 + rowH;
     for (unsigned i = 0; i < sizeof(kQuick) / sizeof(kQuick[0]); ++i, yy += rowH)
@@ -515,13 +925,102 @@ void FilesClick(int mx, int my)
         if (mx >= L.x + 4 && mx < L.x + L.paneW - 4 && my >= yy - 2 && my < yy + rowH - 2) {
             FilesOpen(kPc[i].view); return;
         }
-    if (mx >= L.gx && mx < L.gx + L.gw && my >= L.gy && my < L.gy + L.gh) {
-        int col = (mx - L.gx) / L.cellW, row = (my - L.gy) / L.cellH;
-        int i = row * L.cols + col;
-        if (i >= 0 && i < g_count) {
-            g_sel = i;
-            if (g_entries[i].target >= 0)
-                FilesOpen(g_entries[i].target);
+    // Details pane "属性" button.
+    if (L.detailsW > 0) {
+        int px = L.x + L.w - L.detailsW;
+        int pyBase = L.y + L.navH + L.cmdH + 14;
+        int pw = L.detailsW - 32, ph = pw > 180 ? 130 : 100;
+        int ay = pyBase + ph + 12 + L.fh + 14 + L.fh + 26 + L.fh + 12 + L.fh + 10 + L.fh + 10 + L.fh + 18;
+        if (mx >= px + 16 && mx < px + 90 && my >= ay && my < ay + L.fh + 12) {
+            g_overlay = OV_PROPS; return;
         }
+    }
+    int i = entry_at(L, mx, my);
+    if (i >= 0) {
+        g_sel = i;
+        g_searchFocus = false;
+        if (g_entries[i].target >= 0)
+            FilesOpen(g_entries[i].target);
+    } else {
+        g_searchFocus = false;
+    }
+}
+
+void FilesRightClick(int mx, int my)
+{
+    if (overlay_click(mx, my)) return;
+    int idx = WmIndexByKind(WM_FILES);
+    if (idx < 0) return;
+    WmWindow* win = WmAt(idx);
+    if (!win || win->minimized) return;
+    int radius = GpuWidth() < 1440 ? 8 : 12;
+    int inset = radius - 2;
+    FLayout L;
+    layout(win->x + inset, win->y + WmTitleHeight(),
+           win->w - 2 * inset, win->h - WmTitleHeight() - inset, L);
+    int i = entry_at(L, mx, my);
+    g_menuSel = i;
+    if (i >= 0) g_sel = i;
+    int n = menu_count();
+    int rowH = GpuTextHeight(1) + 14;
+    int mw = 150, mh = n * rowH + 8;
+    g_menuX = mx; g_menuY = my;
+    if (g_menuX + mw > L.x + L.w - 4) g_menuX = L.x + L.w - mw - 4;
+    if (g_menuY + mh > L.y + L.h - 4) g_menuY = L.y + L.h - mh - 4;
+    g_menuW = mw; g_menuH = mh;
+    g_menuHover = -1;
+    g_overlay = OV_MENU;
+}
+
+bool FilesOverlayActive()
+{
+    return g_overlay != OV_NONE;
+}
+
+void FilesDismissOverlay()
+{
+    g_overlay = OV_NONE;
+    g_searchFocus = false;
+}
+
+void FilesToggleView()
+{
+    g_grid = !g_grid;
+    g_overlay = OV_NONE;
+}
+
+const char* FilesSelectedName()
+{
+    return (g_sel >= 0 && g_sel < g_count) ? g_entries[g_sel].name : nullptr;
+}
+
+void FilesKey(int key, bool ctrl)
+{
+    if (ctrl) {
+        if (key == 'c' || key == 'C') cmd_copy(false);
+        else if (key == 'x' || key == 'X') cmd_copy(true);
+        else if (key == 'v' || key == 'V') cmd_paste();
+        return;
+    }
+    if (g_searchFocus) {
+        if (key == '\b') {
+            usize n = strlen(g_search);
+            if (n > 0) g_search[n - 1] = 0;
+        } else if (key == '\n' || key == '\r' || key == 27) {
+            g_searchFocus = false;
+        } else if (key >= 32 && key < 127 && strlen(g_search) < 60) {
+            usize n = strlen(g_search);
+            g_search[n] = (char)key;
+            g_search[n + 1] = 0;
+        }
+        refresh();
+        return;
+    }
+    if (key == 46)                   // Delete
+        cmd_delete();
+    else if (key == 27)              // Escape clears search / selection
+    {
+        if (g_search[0]) { g_search[0] = 0; refresh(); }
+        else g_sel = -1;
     }
 }

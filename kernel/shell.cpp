@@ -19,6 +19,8 @@
 #include "wm.h"
 #include "wifi.h"
 #include "files.h"
+#include "settings.h"
+#include "startmenu.h"
 #include "icons.h"
 #include "drv.h"
 #include "d2d1.h"
@@ -37,7 +39,7 @@ static u64 g_commandCount = 0;
 static int g_browserScroll = 0;
 static HtmlBlock g_htmlBlocks[64];
 static int g_htmlCount = 0;
-static void wifi_content_click(int kind, int mx, int my);
+static void content_click(int kind, int mx, int my);
 static u8 g_prevButtons = 0;
 static int g_mx = 960, g_my = 540;
 
@@ -134,6 +136,9 @@ static void cmd_help()
          "  sys           open the system view\n"
          "  web           open the browser view\n"
          "  files         open the file manager\n"
+         "  settings      open the Settings app\n"
+         "  start         toggle the Start menu\n"
+         "  desktop       show the desktop (minimise all)\n"
          "  wifi          show Wi-Fi status\n"
          "  wifi scan     rescan access points\n"
          "  wifi list     list available networks\n"
@@ -292,8 +297,12 @@ static void run_command(const char* line)
         WmOpen(WM_BROWSER);
     else if (strcmp(cmd, "files") == 0 || strcmp(cmd, "explorer") == 0)
         WmOpen(WM_FILES);
+    else if (strcmp(cmd, "settings") == 0 || strcmp(cmd, "setting") == 0)
+        WmOpen(WM_SETTINGS);
+    else if (strcmp(cmd, "start") == 0)
+        StartMenuToggle();
     else if (strcmp(cmd, "desktop") == 0)
-        WmClose(WmFront() >= 0 ? WmAt(WmFront())->kind : WM_TERMINAL);
+        WmShowDesktop();
     else if (strcmp(cmd, "wifi") == 0) {
         if (strcmp(arg, "scan") == 0) {
             int n = WifiScan();
@@ -651,8 +660,10 @@ void ShellInit()
     DrvInitAll();
     NetInit();
     FilesInit();
+    SettingsInit();
+    StartMenuInit();
     g_htmlCount = HtmlParse(kBrowserHtml, g_htmlBlocks, 64);
-    WmSetContentClick(wifi_content_click);
+    WmSetContentClick(content_click);
     emit("NovaOS 64  --  NASM + MSVC + QEMU\n");
     emit("GUI desktop online. Click the taskbar icons or type 'help'.\n");
     emit("Drag title bars to move windows; drag edges to resize.\n");
@@ -865,10 +876,14 @@ static void draw_wifi(int x, int y, int w, int h, int mx, int my)
     GpuResetClip();
 }
 
-static void wifi_content_click(int kind, int mx, int my)
+static void content_click(int kind, int mx, int my)
 {
     if (kind == WM_FILES) {
         FilesClick(mx, my);
+        return;
+    }
+    if (kind == WM_SETTINGS) {
+        SettingsClick(mx, my);
         return;
     }
     if (kind != WM_WIFI)
@@ -910,6 +925,8 @@ static void paint_content(int kind, int x, int y, int w, int h, int mx, int my)
         draw_browser(x, y, w, h);
     else if (kind == WM_FILES)
         FilesDraw(x, y, w, h, mx, my);
+    else if (kind == WM_SETTINGS)
+        SettingsDraw(x, y, w, h, mx, my);
     else if (kind == WM_3D) {
         float yaw = (float)((TimerTicks() / 3) & 63) * 0.09817f;
         float pitch = 0.45f + (float)((TimerTicks() / 7) & 31) * 0.0196f;
@@ -940,13 +957,14 @@ static int taskbar_buttons(TaskButton* buttons)
     int size = g_compact ? 34 : 44;
     int gap = g_compact ? 6 : 10;
     int y = g_lh - barH + (barH - size) / 2;
-    int count = 9;
+    // kind codes: 100 = search, 101 = power, 200 = start menu
+    static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_SETTINGS,
+                                 WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_3D, 101 };
+    static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "SETTINGS",
+                                  "WEB", "WIFI", "SYSTEM", "3D", "PWR" };
+    int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
     int totalW = count * size + (count - 1) * gap + (g_compact ? 16 : 24);
     int x = (g_lw - totalW) / 2;
-    static const int kinds[9] = { WM_TERMINAL, 100, WM_3D, WM_SYSTEM, WM_BROWSER,
-                                  WM_FILES, WM_WIFI, WM_TERMINAL, 101 };
-    static const char* tips[9] = { "START", "SEARCH", "3D", "SYSTEM", "WEB",
-                                   "FILES", "WIFI", "TERM", "PWR" };
     for (int i = 0; i < count; ++i) {
         buttons[i] = { x, y, size, size, kinds[i], tips[i] };
         x += size + gap;
@@ -958,7 +976,16 @@ static void task_icon(int kind, int x, int y, int size, u32 color)
 {
     int cx = x + size / 2, cy = y + size / 2;
     int r = size / 4;
-    if (kind == 0) {                     // four-pane start glyph
+    if (kind == 200) {                   // Windows-style four-pane start glyph
+        int s = size / 9, m = size / 11;
+        u32 blue = GpuColor(90, 175, 240);
+        GpuFillRect(cx - m - s, cy - m - s, s, s, blue);
+        GpuFillRect(cx + m, cy - m - s, s, s, blue);
+        GpuFillRect(cx - m - s, cy + m, s, s, blue);
+        GpuFillRect(cx + m, cy + m, s, s, blue);
+    } else if (kind == WM_SETTINGS) {    // gear
+        IconDraw(ICON_SETTINGS, x + 5, y + 5, size - 10);
+    } else if (kind == 0) {              // fallback four-pane start glyph
         int s = size / 9, m = size / 11;
         GpuFillRect(cx - m - s, cy - m - s, s, s, color);
         GpuFillRect(cx + m, cy - m - s, s, s, color);
@@ -1009,7 +1036,7 @@ static void draw_taskbar(int mx, int my)
     int y = g_lh - barH;
     GpuFillRectAlpha(0, y, g_lw, barH, GpuColor(18, 18, 22), 180);
     GpuFillRect(0, y, g_lw, 1, GpuColor(60, 60, 68));
-    TaskButton buttons[9];
+    TaskButton buttons[16];
     int nb = taskbar_buttons(buttons);
     for (int i = 0; i < nb; ++i) {
         const TaskButton& b = buttons[i];
@@ -1141,6 +1168,10 @@ static void draw_desktop()
 
     draw_taskbar(g_mx, g_my);
     WmDrawAll(g_mx, g_my, paint_content);
+    // Snap preview sits above windows but below the Start menu.
+    WmDrawSnapPreview();
+    // Start menu is a top-level overlay above the taskbar and windows.
+    StartMenuDraw(g_mx, g_my, WmTaskbarHeight());
 
     GpuResetClip();
     cursor_save(g_mx, g_my);
@@ -1149,13 +1180,22 @@ static void draw_desktop()
 
 static void handle_click(int mx, int my)
 {
-    TaskButton buttons[9];
+    // The Start menu, when open, consumes clicks over its panel and closes on
+    // outside clicks.  It must run before taskbar hit-testing.
+    if (StartMenuIsOpen()) {
+        StartMenuClick(mx, my, WmTaskbarHeight());
+        return;
+    }
+    TaskButton buttons[16];
     int nb = taskbar_buttons(buttons);
     for (int i = 0; i < nb; ++i) {
         const TaskButton& b = buttons[i];
         if (mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h) {
-            if (b.kind == 100) {
-                WmOpen(WM_SYSTEM);
+            if (b.kind == 200) {
+                StartMenuToggle();
+            } else if (b.kind == 100) {
+                // Search button opens Start with the search box focused.
+                StartMenuToggle();
             } else if (b.kind == 101) {
                 PowerShutdown();
             } else if (b.kind < 100) {
@@ -1180,7 +1220,24 @@ void ShellRun()
             int front = WmFront();
             bool browserFront = front >= 0 && WmAt(front)->kind == WM_BROWSER;
             bool terminalFront = front >= 0 && WmAt(front)->kind == WM_TERMINAL;
-            if (browserFront && (c == 'u' || c == 'd')) {
+            bool settingsFront = front >= 0 && WmAt(front)->kind == WM_SETTINGS;
+            bool filesFront = front >= 0 && WmAt(front)->kind == WM_FILES;
+            // Start menu consumes all keyboard input while open.
+            if (StartMenuIsOpen()) {
+                StartMenuKey(c);
+                g_lastDraw = 0;
+            }
+            // Settings forwards navigation keys (Escape closes it).
+            else if (settingsFront) {
+                SettingsKey(c);
+                g_lastDraw = 0;
+            }
+            else if (filesFront) {
+                // Ctrl+C/V/X are copied as lowercase by the keyboard layer.
+                FilesKey(c, KeyboardCtrl());
+                g_lastDraw = 0;
+            }
+            else if (browserFront && (c == 'u' || c == 'd')) {
                 g_browserScroll += (c == 'u') ? -1 : 1;
                 if (g_browserScroll < 0) g_browserScroll = 0;
                 g_lastDraw = 0;
@@ -1213,9 +1270,23 @@ void ShellRun()
         MouseRead(&g_mx, &g_my, &mb);
         bool moved = (g_mx != prevMx || g_my != prevMy);
         bool clicked = (mb & 1) && !(g_prevButtons & 1);
+        bool rightClicked = (mb & 2) && !(g_prevButtons & 2);
         bool wmChanged = WmMouse(g_mx, g_my, mb, g_prevButtons);
         if (clicked && !wmChanged)
             handle_click(g_mx, g_my);
+        if (rightClicked) {
+            // Dismiss Start menu first; otherwise route to Explorer's context
+            // menu when its window is frontmost.
+            if (StartMenuIsOpen())
+                StartMenuClose();
+            else if (FilesOverlayActive())
+                FilesDismissOverlay();
+            else {
+                int front = WmFront();
+                if (front >= 0 && WmAt(front)->kind == WM_FILES)
+                    FilesRightClick(g_mx, g_my);
+            }
+        }
         g_prevButtons = mb;
 
         // Full repaint only when state actually changes (windows, input,
@@ -1223,9 +1294,10 @@ void ShellRun()
         // small cursor rectangles, which keeps low-resolution panels fast.
         u64 now = TimerTicks();
         int front = WmFront();
-        bool animated = front >= 0 && WmAt(front)->kind == WM_3D;
-        bool fullDue = clicked || wmChanged || (mb & 1) || g_lastDraw == 0 ||
-                       animated || (now - g_lastDraw >= 100);
+        bool animated = (front >= 0 && WmAt(front)->kind == WM_3D) ||
+                        StartMenuIsOpen() || WmSnapTarget() != 0;
+        bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
+                       g_lastDraw == 0 || animated || (now - g_lastDraw >= 100);
         if (fullDue) {
             draw_desktop();
             GpuPresent();

@@ -11,7 +11,8 @@ enum WmKind {
     WM_WIFI     = 4,
     WM_APP      = 5,
     WM_FILES    = 6,
-    WM_KIND_COUNT = 7,
+    WM_SETTINGS = 7,
+    WM_KIND_COUNT = 8,
 };
 
 static const int WM_MAX_WINDOWS = 16;
@@ -62,3 +63,17 @@ int  WmAppCreate(const char* title, int x, int y, int w, int h);
 u32* WmAppSurface(int index, int* w, int* h);
 void WmAppDirty(int index);
 void WmAppClose(int index);
+
+// --- Visual polish -------------------------------------------------------
+// Snapping state used during a drag: 0 none, 1 left, 2 right, 3 maximise.
+int  WmSnapTarget();
+// Draw a translucent snap-preview overlay after the windows are painted.
+void WmDrawSnapPreview();
+// Title-bar application glyph for a built-in window kind.
+void WmTitleGlyph(int kind, int x, int y, int size, u32 color);
+// True when a built-in kind has never been created yet.
+bool WmNeverOpened(int kind);
+// Minimise every visible window (Show Desktop).
+void WmShowDesktop();
+// Client rectangle for a kind, in screen coordinates (for content hit tests).
+bool WmClientRect(int kind, int* x, int* y, int* w, int* h);

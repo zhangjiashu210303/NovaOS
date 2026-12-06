@@ -5,6 +5,8 @@ static char g_ring[256];
 static volatile u32 g_head = 0;
 static volatile u32 g_tail = 0;
 static volatile bool g_shift = false;
+static volatile bool g_ctrl = false;
+static volatile bool g_alt = false;
 static volatile u8 g_debugCodes[8];
 static volatile int g_debugIndex = 0;
 
@@ -117,6 +119,8 @@ void KeyboardInit()
     g_head = 0;
     g_tail = 0;
     g_shift = false;
+    g_ctrl = false;
+    g_alt = false;
 
     kbc_wait(false);
     outb(0x64, 0xAE);                 // enable keyboard port
@@ -159,6 +163,8 @@ void KeyboardIrq()
         g_shift = down;
         return;
     }
+    if (code == 0x1D) { g_ctrl = down; return; }   // Ctrl (make/break via down)
+    if (code == 0x38) { g_alt = down; return; }    // Alt
     if (!down)
         return;
     push_char(set1_char(code, g_shift));
@@ -174,6 +180,8 @@ int KeyboardGetChar()
 }
 
 bool KeyboardAvailable() { return g_head != g_tail; }
+bool KeyboardCtrl() { return g_ctrl; }
+bool KeyboardAlt()  { return g_alt; }
 u8 KeyboardDebugCode(int index)
 {
     if (index < 0 || index >= 8)
