@@ -87,21 +87,32 @@ The injector allocates clusters via `$Bitmap` and writes non-resident
 names are skipped by default; pass `--replace` to rewrite an existing file
 (reusing its MFT record and recycling its clusters).
 
-## Win32 compatibility (static CRT subset, not a Windows subsystem)
+## Win32 compatibility (static CRT + PE32+ DLLs, not a full Windows subsystem)
 
-NovaOS is still not a Windows subsystem: there is no PEB/TEB setup, no DLL
-loader, no window manager and no real exception unwinding. Apps that need
-`ucrtbase.dll` / `vcruntime140.dll` (the default `/MD` build) or a GUI will not
-load. `cmd.exe`, `notepad.exe`, etc. are not supported.
+NovaOS is not a full Windows subsystem: there is no PEB/TEB setup, no window
+manager and no real exception unwinding. Apps that need a GUI or real
+`ucrtbase.dll` code will not work; `cmd.exe`, `notepad.exe`, etc. are not
+supported.
 
 What **does** run is a console program built with the **static CRT** (`/MT`)
 and linked only to `kernel32.lib` / `user32.lib`. The loader resolves every
 import by name against a built-in shim table, so the static CRT startup, heap,
 stdio, iostream/STL and locale fallback work.
 
-`REALAPP.EXE` is exactly that: a normal `cl /MT` C++ program that prints its
-results and returns 0. `WINAPI.EXE` is the smaller dynamic-import demo, and
-`HELLO.EXE` uses the native `novaos_api.h` API.
+A PE32+ DLL loader is implemented as well: `LoadLibraryA/W`,
+`LoadLibraryExA/W`, `GetProcAddress`, `FreeLibrary`, `GetModuleHandleA/W/Ex*`
+and `DisableThreadLibraryCalls` work for real DLL files. The loader maps and
+relocates the image, resolves its imports (recursively loading dependencies),
+calls `DllMain(DLL_PROCESS_ATTACH)`, tracks references, and calls
+`DllMain(DLL_PROCESS_DETACH)` when the last reference goes away or the program
+exits (reverse load order). Known system names (`kernel32`, `user32`,
+`ucrtbase`, `api-ms-win-*`, ...) resolve to the Win32 shim instead of a file.
+DLL images remain mapped for the session; a later load maps a fresh copy.
+
+`REALAPP.EXE` is a normal `cl /MT` C++ program that prints its results and
+returns 0. `WINAPI.EXE` is the smaller dynamic-import demo, `HELLO.EXE` uses the
+native `novaos_api.h` API, and `DLLTEST.EXE` + `TESTDLL.DLL` exercise both the
+linker import table and explicit `LoadLibrary`/`GetProcAddress`/`FreeLibrary`.
 
 Supported Win32 surface (matched by name, DLL name ignored):
 
@@ -110,8 +121,9 @@ Supported Win32 surface (matched by name, DLL name ignored):
   `GetConsoleOutputCP`, `FlushFileBuffers`, `CloseHandle`
 - **Process/module**: `ExitProcess`, `TerminateProcess`, `GetCurrentProcess`,
   `GetCurrentProcessId`, `GetCurrentThreadId`, `GetModuleHandleA/W`,
-  `GetModuleHandleExW`, `GetModuleFileNameW`, `GetProcAddress`,
-  `LoadLibraryExW`, `FreeLibrary`, `GetCommandLineA/W`, `GetStartupInfoW`,
+  `GetModuleHandleExA/W`, `GetModuleFileNameA/W/ExA/ExW`, `GetProcAddress`,
+  `LoadLibraryA/W`, `LoadLibraryExA/W`, `FreeLibrary`,
+  `DisableThreadLibraryCalls`, `GetCommandLineA/W`, `GetStartupInfoA/W`,
   `GetLastError`, `SetLastError`
 - **Timing**: `GetTickCount(64)`, `QueryPerformanceCounter`,
   `GetSystemTimeAsFileTime`, `Sleep` (cooperative)
@@ -136,10 +148,11 @@ Supported Win32 surface (matched by name, DLL name ignored):
 - **File APIs** exist but always fail (`CreateFileW`, `FindFirstFileExW`, ...)
 
 Not supported: C++ exceptions (SEH/unwinding is stubbed), TLS-based runtime
-features, threads created by the program, real windows/messages, and the
-dynamic CRT (`/MD`, `ucrtbase.dll`). Programs run synchronously on the shell
-task; their image and heap are not reclaimed after exit, so repeated large
-runs consume memory.
+features, threads created by the program, real windows/messages, and real
+`ucrtbase.dll`/`vcruntime140.dll` code. Programs run synchronously on the shell
+task; EXE images and heaps are not reclaimed after exit, and DLL code pages stay
+reserved for the session, though DLL registry entries are retired on
+`FreeLibrary`/process exit.
 
 The native samples (`novaos_api.h`) remain freestanding: they only get the
 functions in that header, with no `malloc`, `printf`, TLS or SEH.

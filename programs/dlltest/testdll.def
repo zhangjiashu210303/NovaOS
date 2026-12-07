@@ -1,0 +1,7 @@
+LIBRARY TESTDLL
+EXPORTS
+    dll_add
+    dll_hello
+    dll_version
+    dll_attach_reason
+    dll_detach_reason

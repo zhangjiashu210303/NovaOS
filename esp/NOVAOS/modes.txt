@@ -34,3 +34,44 @@ firmware modes (QueryMode):
   29: 2560x1600 fmt=1
 probed modes (SetMode readback):
 final    : 1920x1080 pitch=7680 format=1 fb=0x0000000080000000
+4096x2160 fmt=3
+  35: 7680x4320 fmt=3
+  36: 8192x4320 fmt=3
+probed modes (SetMode readback):
+  640 x 480 fmt=3
+  800 x 480 fmt=3
+  800 x 600 fmt=3
+  832 x 624 fmt=3
+  960 x 640 fmt=3
+  1024 x 600 fmt=3
+  1024 x 768 fmt=3
+  1152 x 864 fmt=3
+  1152 x 870 fmt=3
+  1280 x 720 fmt=3
+  1280 x 760 fmt=3
+  1280 x 768 fmt=3
+  1280 x 800 fmt=3
+  1280 x 960 fmt=3
+  1280 x 1024 fmt=3
+  1360 x 768 fmt=3
+  1366 x 768 fmt=3
+  1400 x 1050 fmt=3
+  1440 x 900 fmt=3
+  1600 x 900 fmt=3
+  1600 x 1200 fmt=3
+  1680 x 1050 fmt=3
+  1920 x 1080 fmt=3
+  1920 x 1200 fmt=3
+  1920 x 1440 fmt=3
+  2000 x 2000 fmt=3
+  2048 x 1536 fmt=3
+  2048 x 2048 fmt=3
+  2560 x 1440 fmt=3
+  2560 x 1600 fmt=3
+  2560 x 2048 fmt=3
+  2800 x 2100 fmt=3
+  3200 x 2400 fmt=3
+  3840 x 2160 fmt=3
+  4096 x 2160 fmt=3
+  7680 x 4320 fmt=3
+final    : 7680x4320 pitch=30720 format=3 fb=0x0000000000000000

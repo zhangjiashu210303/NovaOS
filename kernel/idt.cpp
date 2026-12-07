@@ -110,6 +110,14 @@ void ExceptionHandler(InterruptRegs* regs)
     const char* name = regs->vector < 22 ? names[regs->vector] : "UNKNOWN";
     serial_printf("EXCEPTION %s (%u) rip=%p err=%p cs=%p rsp=%p\n", name,
                   (u32)regs->vector, regs->rip, regs->error, regs->cs, regs->rsp);
+    serial_printf("  rax=%p rbx=%p rcx=%p rdx=%p rsi=%p rdi=%p rbp=%p\n",
+                  (void*)regs->rax, (void*)regs->rbx, (void*)regs->rcx,
+                  (void*)regs->rdx, (void*)regs->rsi, (void*)regs->rdi,
+                  (void*)regs->rbp);
+    serial_printf("  r8=%p r9=%p r10=%p r11=%p r12=%p r13=%p r14=%p r15=%p\n",
+                  (void*)regs->r8, (void*)regs->r9, (void*)regs->r10,
+                  (void*)regs->r11, (void*)regs->r12, (void*)regs->r13,
+                  (void*)regs->r14, (void*)regs->r15);
     if (regs->vector == 14)
         serial_printf("  CR2=%p\n", read_cr2());
     cpu_halt();
