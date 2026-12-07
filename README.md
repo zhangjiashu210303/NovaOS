@@ -174,3 +174,19 @@ The interpreter now gets past module search, `encodings` and the frozen
 bootstrap, then takes a `#GP` inside the image (`rip` inside `.text`, `rcx =
 0xffff000c`).  Next step is to bisect that fault with `fstrace N` plus a symbol
 lookup on the reported `rip`.
+
+## Pushing without `git push`
+
+Some networks refuse `CONNECT github.com:443` (git reports
+`CONNECT tunnel failed, response 502`) while `api.github.com` stays reachable.
+`tools/push_api.py` builds the commit through the REST API instead - blobs are
+read with `git cat-file`, so submodule pointers and binaries land intact:
+
+```bash
+python tools/push_api.py --owner zhangjiashu210303 --repo NovaOS --sync
+python tools/push_api.py --owner zhangjiashu210303 --repo NovaOS --verify   # expect MATCH
+```
+
+After an API push the remote commit is content-identical but not the same
+object as the local one, so align them once with
+`git fetch origin && git reset --hard origin/main`.

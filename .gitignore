@@ -31,3 +31,4 @@ shot*.png
 # tools/deploy_python.py); too large for version control
 esp/NOVAOS/PYTHON.EXE
 esp/NOVAOS/PYTHON.LIB
+programs/ruststd/target/
