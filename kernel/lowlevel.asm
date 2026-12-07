@@ -457,3 +457,15 @@ pe_longjmp:
     mov     rsp, [rcx + 64]
     mov     eax, edx
     jmp     qword [rcx + 72]
+
+; void stack_call(u64 newTop, void (*fn)());
+; Move rsp onto a caller-provided stack and enter fn().  Never returns to the
+; caller, so frames left on the previous stack are simply abandoned.
+global stack_call
+stack_call:
+    mov     rsp, rcx
+    and     rsp, -16
+    xor     rbp, rbp
+    xor     rbx, rbx
+    call    rdx
+    ud2

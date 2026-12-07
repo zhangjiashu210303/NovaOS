@@ -26,3 +26,8 @@ shot*.png
 # Local tooling state
 .workbuddy/
 .vs/
+
+# Generated at deploy time (regenerate with tools/make_pylib.py and
+# tools/deploy_python.py); too large for version control
+esp/NOVAOS/PYTHON.EXE
+esp/NOVAOS/PYTHON.LIB

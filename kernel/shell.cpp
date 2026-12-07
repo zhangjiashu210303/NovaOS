@@ -8,6 +8,7 @@
 #include "heap.h"
 #include "ntfs.h"
 #include "pe.h"
+#include "win32.h"
 #include "audio.h"
 #include "ata.h"
 #include "idt.h"
@@ -147,6 +148,8 @@ static void cmd_help()
          "  office        open Notepad Office (word processor)\n"
          "  paint         open Paint Studio (image editor)\n"
          "  notepad       open a plain-text editor\n"
+         "  python [script.py]  run Python (RustPython)\n"
+         "  pyedit        open the Python editor\n"
          "  ramfs         list writable RAM drive files\n"
          "  wifi          show Wi-Fi status\n"
          "  wifi scan     rescan access points\n"
@@ -230,6 +233,38 @@ static void run_command(const char* line)
         char buf[2048];
         DrvInfo(buf, sizeof(buf));
         emit(buf);
+    }
+    else if (strcmp(cmd, "http") == 0) {
+        if (!arg[0]) {
+            ShellPrint("usage: http <host> [path]\r\n");
+            return;
+        }
+        char host[96] = { 0 }, path[128] = { 0 };
+        usize h = 0, p = 0;
+        while (arg[h] && arg[h] != ' ' && h + 1 < sizeof(host)) {
+            host[h] = arg[h];
+            ++h;
+        }
+        while (arg[h] == ' ') ++h;
+        while (arg[h] && p + 1 < sizeof(path)) path[p++] = arg[h++];
+        char* body = (char*)kmalloc(8192, 16);
+        if (!body) { ShellPrint("http: out of memory\r\n"); return; }
+        if (NetHttpGet(host, path, body, 8192))
+            emit(body);
+        else
+            ShellPrint("http: request failed\r\n");
+        kfree(body);
+    }
+    else if (strcmp(cmd, "dns") == 0) {
+        if (!arg[0]) {
+            ShellPrint("usage: dns <hostname>\r\n");
+            return;
+        }
+        u8 ip[4];
+        if (NetDnsResolve(arg, ip))
+            ShellPrint("%s -> %u.%u.%u.%u\r\n", arg, ip[0], ip[1], ip[2], ip[3]);
+        else
+            ShellPrint("dns: resolution failed\r\n");
     }
     else if (strcmp(cmd, "net") == 0) {
         if (strcmp(arg, "arp") == 0 || strcmp(arg, "udp") == 0) {
@@ -331,6 +366,28 @@ static void run_command(const char* line)
         run_exec("PAINT.EXE");
     else if (strcmp(cmd, "notepad") == 0)
         run_exec("NOTEPAD.EXE");
+    else if (strcmp(cmd, "python") == 0 || strcmp(cmd, "py") == 0) {
+        if (arg[0]) ShellLaunchApp("PYTHON.EXE", arg);
+        else run_exec("PYTHON.EXE");
+    }
+    else if (strcmp(cmd, "pyedit") == 0 || strcmp(cmd, "pyeditor") == 0)
+        run_exec("PYEDIT.EXE");
+    else if (strcmp(cmd, "pylib") == 0)
+        Win32PylibInfo();
+    else if (strcmp(cmd, "fstrace") == 0) {
+        // Trace the next N filesystem answers the Win32 shim gives, so a
+        // failing import can be diagnosed without a serial port.
+        int n = 64;
+        if (arg[0]) {
+            int v = 0;
+            for (int i = 0; arg[i] >= '0' && arg[i] <= '9'; ++i)
+                v = v * 10 + (arg[i] - '0');
+            if (v > 0)
+                n = v;
+        }
+        Win32FsTraceEnable(n);
+        ShellPrint("fstrace: logging %d calls\n", n);
+    }
     else if (strcmp(cmd, "ramfs") == 0) {
         int n = RamFsCount();
         ShellPrint("RAM drive: %d file(s)\n", n);

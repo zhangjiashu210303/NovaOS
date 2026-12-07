@@ -41,8 +41,10 @@ extern "C" u64 interrupt_dispatch(InterruptRegs* regs)
 void TaskTrampoline()
 {
     Task* self = CurrentTask();
+    if (self && self->teb) TebThreadAttach(self->teb);
     if (self && self->entry)
         self->entry(self->arg);
+    if (self && self->teb) TebThreadDetach(self->teb);
     if (self)
         self->alive = false;
     for (;;)
@@ -57,24 +59,38 @@ void SchedulerInit()
     Task* boot = &g_tasks[g_count++];
     boot->id = 1;
     boot->rsp = 0;
-    boot->stack_top = 0;
+    boot->stack_top = get_rsp();
+    boot->stack_base = boot->stack_top > 0x10000 ? boot->stack_top - 0x10000 : 0;
     boot->alive = true;
     boot->started = true;
     strcpy(boot->name, "kernel-main");
+    TebInitSystem(get_rsp());
+    boot->teb = TebCurrent();
+    fxsave(boot->fx);
     g_ready = true;
     serial_printf("Scheduler: main task registered\n");
 }
 
-Task* TaskCreate(const char* name, TaskEntry entry, u64 arg)
+Task* TaskCreate(const char* name, TaskEntry entry, u64 arg, u64 stackSize)
 {
     if (g_count >= MAX_TASKS)
         return nullptr;
+    u64 size = stackSize ? stackSize : STACK_SIZE;
+    if (size < 16 * 1024) size = 16 * 1024;
+    if (size > 1024 * 1024) size = 1024 * 1024;
     u64 flags = irq_save();
     Task* t = &g_tasks[g_count++];
     memset(t, 0, sizeof(*t));
     t->id = g_count;
-    t->stack_base = (u64)(usize)kmalloc_aligned((usize)STACK_SIZE, 16);
-    t->stack_top = (t->stack_base + STACK_SIZE) & ~15ULL;
+    t->stack_base = (u64)(usize)kmalloc_aligned((usize)size, 16);
+    if (!t->stack_base) {
+        --g_count;
+        irq_restore(flags);
+        return nullptr;
+    }
+    // x64 ABI: rsp % 16 == 8 on function entry.  context_switch's final RET
+    // lands exactly at stack_top, so leave an 8-byte offset from the page.
+    t->stack_top = t->stack_base + size - 8;
     t->entry = entry;
     t->arg = arg;
     t->alive = true;
@@ -93,6 +109,8 @@ Task* TaskCreate(const char* name, TaskEntry entry, u64 arg)
     *--sp = 0;                  // r15
     *--sp = 0x202;              // RFLAGS (IF set)
     t->rsp = (u64)(usize)sp;
+    fxsave(t->fx);
+    t->teb = TebCreate(t->stack_base, t->stack_top, (u32)t->id);
     irq_restore(flags);
     serial_printf("Scheduler: task %u '%s'\n", (u32)t->id, t->name);
     return t;
@@ -115,7 +133,25 @@ void thread_yield()
     g_current = next;
     Task* nxt = &g_tasks[next];
     GdtTss()->rsp0 = nxt->stack_top;
+    if (nxt->teb) TebActivate(nxt->teb);
+    fxsave(cur->fx);
+    fxrstor(nxt->fx);
     context_switch(&cur->rsp, nxt->rsp);
+}
+
+bool TaskWait(Task* t, u32 maxYields)
+{
+    u32 idleSpins = 0;
+    while (t && t->alive) {
+        u64 before = TimerTicks();
+        thread_yield();
+        if (TimerTicks() == before) {
+            if (maxYields && ++idleSpins > maxYields) return false;
+        } else {
+            idleSpins = 0;
+        }
+    }
+    return true;
 }
 
 Task* CurrentTask() { return g_ready ? &g_tasks[g_current] : nullptr; }

@@ -10,3 +10,8 @@ int PeRunFile(const char* path);
 // Set the launch argument visible to a PE via nova_get_arg().  Used by the
 // file manager to open a document in the matching application.
 void PeSetArg(const char* s);
+// Launch argument currently visible to a PE (used to build the command line).
+const char* PeGetArg();
+// Resolve a symbol against the native NovaOS API and the Win32/CRT shim.
+// Used by the DLL loader when an import is not served by a loaded module.
+u64 PeResolveNative(const char* name);

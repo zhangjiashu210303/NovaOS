@@ -1,0 +1,14 @@
+[package]
+name = "ruststd"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "RUSTSTD"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+strip = true

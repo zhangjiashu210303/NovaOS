@@ -5,10 +5,15 @@ static void (*g_writeN)(const char*, usize) = nullptr;
 static void (*g_exitFn)(int) = nullptr;
 static void* g_imageBase = nullptr;
 static char  g_exeName[64] = "PROGRAM.EXE";
+// LastErrorValue is per thread; this mirror is only used as a fallback when
+// the TEB is not available (early boot, before SchedulerInit).
 static u32   g_lastError = 0;
 static Task* g_mainTask = nullptr;
 
-static void seterr(u32 e) { g_lastError = e; }
+static void seterr(u32 e) { g_lastError = e; TebSetLastError(e); }
+
+// Defined in win32_fs.inc (filesystem tracing).
+static void fs_trace(const char* what, const char* path, int result);
 static void outn(const char* s, usize n) { if (g_writeN && s && n) g_writeN(s, n); }
 static void outs(const char* s) { if (s) outn(s, strlen(s)); }
 
@@ -88,12 +93,56 @@ static bool is_console(void* h)
            h == H_IN || h == H_OUT || h == H_ERR || h == H_NUL;
 }
 
+static const char* path_base(const char* p);
+
+enum PathBackend { PATH_BOOT = 0, PATH_NTFS = 1, PATH_RAMFS = 2 };
+
+struct PathInfo {
+    char name[64];
+    u32  backend;
+    bool writable;
+};
+
+// Strip DOS/Win32 prefixes and map the drive to a NovaOS file system.  C: is
+// read-only (boot ESP + NTFS), N: is the writable RAM drive.
+static PathInfo resolve_path(const char* path)
+{
+    PathInfo out;
+    out.name[0] = 0;
+    out.backend = PATH_BOOT;
+    out.writable = false;
+    if (!path) return out;
+    const char* p = path;
+    if (strncmp(p, "\\\\?\\", 4) == 0 || strncmp(p, "\\??\\", 4) == 0)
+        p += 4;
+    else if (strncmp(p, "\\DosDevices\\", 12) == 0)
+        p += 12;
+    if (p[0] && p[1] == ':') {
+        char drive = (p[0] >= 'a' && p[0] <= 'z') ? p[0] - 32 : p[0];
+        if (drive == 'N') out.backend = PATH_RAMFS;
+        else if (drive == 'C') out.backend = PATH_BOOT;
+        p += 2;
+        while (*p == '\\' || *p == '/') ++p;
+    }
+    const char* base = path_base(p);
+    usize i = 0;
+    for (; base[i] && i + 1 < sizeof(out.name); ++i)
+        out.name[i] = base[i];
+    out.name[i] = 0;
+    out.writable = out.backend == PATH_RAMFS;
+    return out;
+}
+
 struct FileObj {
     bool used;
     u8*  data;
     usize size;
     usize pos;
     char name[64];
+    u32  backend;
+    bool writable;
+    bool dirty;
+    bool isdir;             // opened with FILE_FLAG_BACKUP_SEMANTICS
 };
 
 static const int MAX_FILES = 16;
@@ -135,6 +184,9 @@ static const char* path_base(const char* p)
 static void* w_CreateFileA(const char*, u32, u32, void*, u32, u32, void*);
 static int   w_ReadFile(void*, void*, u32, u32*, void*);
 static int   w_WriteFile(void*, const void*, u32, u32*, void*);
+static void* mem_realloc(void* p, usize size);
+static void CrtSetCommandLine(int argc, char** argv);
+static void CrtSetEnvironment(char** env);
 static void* w_CloseHandle(void*);
 static int   w_SetFilePointerEx(void*, i64, i64*, u32);
 static int   w_GetFileSizeEx(void*, i64*);
@@ -197,6 +249,21 @@ static int w_WriteFile(void* h, const void* buf, u32 bytes, u32* written, void* 
         if (written) *written = bytes;
         return 1;
     }
+    FileObj* f = file_at(h);
+    if (f && f->writable) {
+        usize need = f->pos + bytes;
+        if (need > f->size) {
+            u8* grown = (u8*)mem_realloc(f->data, need);
+            if (!grown) { seterr(8); if (written) *written = 0; return 0; }
+            f->data = grown;
+            f->size = need;
+        }
+        if (buf && bytes) memcpy(f->data + f->pos, buf, bytes);
+        f->pos += bytes;
+        f->dirty = true;
+        if (written) *written = bytes;
+        return 1;
+    }
     if (written) *written = 0;
     seterr(6);                          // ERROR_INVALID_HANDLE
     return 0;
@@ -215,6 +282,7 @@ static int w_ReadFile(void* h, void* buf, u32 bytes, u32* read, void* ov)
     if (n && buf) memcpy(buf, f->data + f->pos, n);
     f->pos += n;
     if (read) *read = (u32)n;
+    fs_trace("read", f->name, (int)n);
     return 1;
 }
 
@@ -236,7 +304,8 @@ static u32 w_GetFileType(void* h)
 {
     if (is_console(h)) return 2;        // FILE_TYPE_CHAR
     if (file_at(h)) return 1;           // FILE_TYPE_DISK
-    return 0;                           // FILE_TYPE_UNKNOWN
+    seterr(6);                          // never leave last-error at 0: Rust
+    return 0;                           // turns that into OSError(0)
 }
 
 static int w_GetConsoleMode(void* h, u32* mode)

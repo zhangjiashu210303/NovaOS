@@ -40,6 +40,12 @@ compatibility layer, and support for freestanding Rust programs.
 - PE32+ loader with base relocations, by-name import resolution, and the
   `nova_*` native API (`nova_print`, `nova_alloc`, `nova_exit`, ...).
 - Win32/CRT shim so static-CRT (`/MT`) MSVC programs run.
+- PE32+ DLL loader: `LoadLibraryA/W`, `LoadLibraryExA/W`, `GetProcAddress`,
+  `FreeLibrary`, `GetModuleHandle*` and `DisableThreadLibraryCalls`, with base
+  relocations, export/import resolution, `DllMain(DLL_PROCESS_ATTACH/DETACH)`
+  and dependency reference counting.  Known system DLL names resolve to the
+  built-in Win32 shim; images stay mapped for the session and a later load maps
+  a fresh copy.
 - USB boot: the ESP is preloaded (`\NOVAOS`) so `ls`/`cat`/`run` work on real
   hardware without an NTFS volume.
 - **rustwei**: a freestanding Rust (`no_std`) program linked to the NovaOS
@@ -113,9 +119,21 @@ powershell -ExecutionPolicy Bypass -File tools\update-usb.ps1
 
 ## Rust support
 
-`programs/rustwei` is a `#![no_std]` staticlib for `x86_64-pc-windows-msvc`.
-`programs/build_rust.bat` builds it and links `RUSTWEI.EXE` against
-`programs/novaos.def`.  The C ABI is documented in `programs/novaos_rust.h`.
+- `programs/rustwei` is a `#![no_std]` staticlib for `x86_64-pc-windows-msvc`.
+  `programs/build_rust.bat` builds it and links `RUSTWEI.EXE` against
+  `programs/novaos.def` (documented in `programs/novaos_rust.h`).
+- `programs/ruststd` is a normal, dynamically linked Rust `std` binary built
+  with `x86_64-pc-windows-msvc`.  `tools/build-ruststd.sh` (or
+  `programs/build_ruststd.bat`) builds it, copies `RUSTSTD.EXE` into
+  `esp/NOVAOS`, and runs `tools/check_pe_imports.py` over its import table.
+  `RUSTSTD.EXE` exercises native TLS, command line, environment, threads,
+  `Mutex`/`Condvar`/`Once`, and file I/O on the writable `N:` RAM drive.
+
+The compatibility layer now provides a real x64 TEB/PEB (`kernel/teb.cpp`),
+loader TLS (`.tls` directory, `_tls_index`, TLS callbacks), per-thread
+`Tls*`/`Fls*`, real NovaOS tasks behind `CreateThread`, a free-list heap,
+working `VirtualFree`/`HeapReAlloc`, file read/write through `CreateFileW`,
+and functional SRWLock/CriticalSection/InitOnce/ConditionVariable objects.
 
 ## Status / limits
 
@@ -123,4 +141,36 @@ powershell -ExecutionPolicy Bypass -File tools\update-usb.ps1
   and GOP fallback are available on such hardware.
 - NTFS is read-only; the exFAT data partition and USB mass storage are not yet
   readable by the kernel (programs boot from the ESP preload).
-- The Win32 layer covers static-CRT console programs, not real windows/SEH.
+- The Win32 layer covers static-CRT console programs, dynamically linked Rust
+  `std` binaries and PE32+ DLLs; it still has no real windows, SEH unwinding,
+  or GUI subsystem.
+
+## Python on NovaOS
+
+`PYTHON.EXE` is RustPython built for `x86_64-pc-windows-msvc` as a *pure
+interpreter* (no frozen stdlib); the standard library ships separately as
+`PYTHON.LIB`, a flat archive (`PYLIB001` header, name + payload pairs) that the
+Win32 shim exposes as the virtual directory `C:/lib`.  Import works because the
+shim answers attribute queries, `FindFirstFileW` and directory opens for that
+virtual tree; `pylib` in the shell prints a self-test of every stage.
+
+Build and deploy:
+
+```bash
+cd programs/rustpython
+cargo build --release --target x86_64-pc-windows-msvc \
+  --no-default-features \
+  --features stdio,stdlib,importlib,threading,ssl-rustls-aws-lc,host_env,ucd_3_2_0
+python tools/make_pylib.py          # regenerate PYTHON.LIB from the stdlib tree
+python tools/deploy_python.py --patch-sse
+```
+
+`--patch-sse` rewrites unaligned `movdqa` loads to `movdqu` inside `.text` only;
+the kernel maps sections page-aligned, so 16-byte alignment is not guaranteed.
+
+### Known issue
+
+The interpreter now gets past module search, `encodings` and the frozen
+bootstrap, then takes a `#GP` inside the image (`rip` inside `.text`, `rcx =
+0xffff000c`).  Next step is to bisect that fault with `fstrace N` plus a symbol
+lookup on the reported `rip`.

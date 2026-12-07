@@ -63,7 +63,20 @@ enum {
     E1000_TDBAH = 0x3804 / 4, E1000_TDLEN = 0x3808 / 4,
     E1000_TDH = 0x3810 / 4,  E1000_TDT = 0x3818 / 4,
     E1000_TCTL = 0x0400 / 4, E1000_TIPG = 0x0410 / 4,
+    E1000_RDBAL = 0x2800 / 4, E1000_RDBAH = 0x2804 / 4,
+    E1000_RDLEN = 0x2808 / 4, E1000_RDH = 0x2810 / 4,
+    E1000_RDT = 0x2818 / 4, E1000_RCTL = 0x0100 / 4,
 };
+
+#define RX_DESC_COUNT 32u
+alignas(16) static u8 g_rxBuf[RX_DESC_COUNT][2048];
+alignas(16) static u8 g_rxDesc[RX_DESC_COUNT * 16];
+
+static const char* net_strchr(const char* s, char c)
+{
+    while (*s && *s != c) ++s;
+    return *s ? s : nullptr;
+}
 
 static void e1000_read_mac(volatile u32* regs, u8* mac)
 {
@@ -85,6 +98,25 @@ static bool e1000_init(volatile u32* regs, u8* mac)
     // Inter-packet gap and TX control (enable, pad short packets).
     regs[E1000_TIPG] = (10 << 0) | (4 << 10) | (6 << 20);
     regs[E1000_TCTL] = (1u << 1) | (1u << 3) | (0x10u << 12);
+
+    // Receive ring: 32 x 2 KiB buffers, all below 4 GiB so the physical
+    // address written into the descriptor is also the identity virtual one.
+    memset(g_rxDesc, 0, sizeof(g_rxDesc));
+    for (u32 i = 0; i < RX_DESC_COUNT; ++i) {
+        u64 phys = (u64)(usize)g_rxBuf[i];
+        volatile u32* d = (volatile u32*)(g_rxDesc + i * 16);
+        d[0] = (u32)phys;
+        d[1] = (u32)(phys >> 32);
+        d[2] = 2048;
+        d[3] = 0;
+    }
+    u64 descPhys = (u64)(usize)g_rxDesc;
+    regs[E1000_RDBAL] = (u32)descPhys;
+    regs[E1000_RDBAH] = (u32)(descPhys >> 32);
+    regs[E1000_RDLEN] = RX_DESC_COUNT * 16;
+    regs[E1000_RDH] = 0;
+    regs[E1000_RDT] = RX_DESC_COUNT - 1;
+    regs[E1000_RCTL] = (1u << 1) | (1u << 15);   // EN | BAM
     return true;
 }
 
@@ -274,4 +306,254 @@ bool NetUdpSend(const u8* targetIp, u16 srcPort, u16 dstPort,
     frame[40] = 0; frame[41] = 0;                           // UDP checksum off
     memcpy(frame + 42, data, len);
     return net_send_frame(frame, 14 + total);
+}
+
+// ---------------------------------------------------------------------------
+// Receive path, ARP resolution and DNS (IPv4 UDP)
+// ---------------------------------------------------------------------------
+static bool net_recv_frame(u8* out, usize* outLen)
+{
+    if (!g_mmio || !g_isE1000) return false;
+    volatile u32* regs = g_mmio;
+    u32 head = regs[E1000_RDH] & (RX_DESC_COUNT - 1);
+    for (u32 k = 0; k < RX_DESC_COUNT; ++k) {
+        u32 i = (head + k) & (RX_DESC_COUNT - 1);
+        volatile u32* d = (volatile u32*)(g_rxDesc + i * 16);
+        if (!(d[3] & 1)) continue;
+        u32 len = d[2] & 0xFFFF;
+        if (len > sizeof(g_rxBuf[0])) len = sizeof(g_rxBuf[0]);
+        if (len > *outLen) len = (u32)*outLen;
+        memcpy(out, g_rxBuf[i], len);
+        *outLen = len;
+        d[3] = 0;
+        regs[E1000_RDT] = i;
+        return true;
+    }
+    return false;
+}
+
+static bool net_wait_frame(u8* frame, usize* len, u32 tries)
+{
+    for (u32 i = 0; i < tries; ++i) {
+        if (net_recv_frame(frame, len)) return true;
+        for (u32 k = 0; k < 100; ++k) io_wait();
+    }
+    return false;
+}
+
+static bool arp_resolve(const u8* ip, u8 mac[6])
+{
+    if (!NetArpRequest(ip)) return false;
+    u8 frame[2048];
+    for (u32 attempt = 0; attempt < 6; ++attempt) {
+        if (attempt) NetArpRequest(ip);
+        for (u32 i = 0; i < 400; ++i) {
+            usize len = sizeof(frame);
+            if (!net_wait_frame(frame, &len, 1)) continue;
+            if (len < 42 || frame[12] != 0x08 || frame[13] != 0x06) continue;
+            if (frame[20] || frame[21] != 1) continue;   // ARP reply
+            if (memcmp(frame + 28, ip, 4) != 0) continue;
+            memcpy(mac, frame + 22, 6);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool net_send_udp_to(const u8* dstMac, const u8* srcIp, const u8* dstIp,
+                            u16 srcPort, u16 dstPort, const u8* payload, usize len)
+{
+    const NetDevice& d = g_devs[0];
+    static u8 frame[1400];
+    memset(frame, 0, sizeof(frame));
+    memcpy(frame, dstMac, 6);
+    memcpy(frame + 6, d.mac, 6);
+    frame[12] = 0x08; frame[13] = 0x00;
+    frame[14] = 0x45;
+    u16 total = (u16)(28 + len);
+    frame[16] = (u8)(total >> 8); frame[17] = (u8)total;
+    frame[20] = 0x40; frame[22] = 64; frame[23] = 17;
+    u16 ipCs = NetChecksum(frame + 14, 20);
+    frame[24] = (u8)(ipCs >> 8); frame[25] = (u8)ipCs;
+    memcpy(frame + 26, srcIp, 4);
+    memcpy(frame + 30, dstIp, 4);
+    u16 sp = be16(srcPort), dp = be16(dstPort), ul = be16((u16)(8 + len));
+    frame[34] = (u8)(sp >> 8); frame[35] = (u8)sp;
+    frame[36] = (u8)(dp >> 8); frame[37] = (u8)dp;
+    frame[38] = (u8)(ul >> 8); frame[39] = (u8)ul;
+    memcpy(frame + 42, payload, len);
+    return net_send_frame(frame, 14 + total);
+}
+
+static bool net_send_tcp(const u8* dstMac, const u8* dstIp, u8 flags,
+                         u32 seq, u32 ack, const u8* payload, usize len)
+{
+    const NetDevice& d = g_devs[0];
+    static u8 frame[1600];
+    memset(frame, 0, sizeof(frame));
+    memcpy(frame, dstMac, 6);
+    memcpy(frame + 6, d.mac, 6);
+    frame[12] = 0x08; frame[13] = 0x00;
+    frame[14] = 0x45;
+    u16 total = (u16)(40 + len);
+    frame[16] = (u8)(total >> 8); frame[17] = (u8)total;
+    frame[20] = 0x40; frame[22] = 64; frame[23] = 6;
+    u16 ipCs = NetChecksum(frame + 14, 20);
+    frame[24] = (u8)(ipCs >> 8); frame[25] = (u8)ipCs;
+    memcpy(frame + 26, d.ip, 4);
+    memcpy(frame + 30, dstIp, 4);
+    u8* tcp = frame + 34;
+    u16 sp = be16(0x4E50), dp = be16(80);
+    tcp[0] = (u8)(sp >> 8); tcp[1] = (u8)sp;
+    tcp[2] = (u8)(dp >> 8); tcp[3] = (u8)dp;
+    tcp[4] = (u8)(seq >> 24); tcp[5] = (u8)(seq >> 16);
+    tcp[6] = (u8)(seq >> 8);  tcp[7] = (u8)seq;
+    tcp[8] = (u8)(ack >> 24); tcp[9] = (u8)(ack >> 16);
+    tcp[10] = (u8)(ack >> 8); tcp[11] = (u8)ack;
+    tcp[12] = 0x50; tcp[13] = flags;
+    tcp[14] = 0x20; tcp[15] = 0x00;
+    if (len) memcpy(tcp + 20, payload, len);
+
+    // TCP checksum over pseudo-header + segment.
+    static u8 csum[1600];
+    memset(csum, 0, 12);
+    memcpy(csum, d.ip, 4);
+    memcpy(csum + 4, dstIp, 4);
+    csum[9] = 6;
+    csum[11] = (u8)(20 + len);
+    memcpy(csum + 12, tcp, 20 + len);
+    u16 tc = NetChecksum(csum, 12 + 20 + len);
+    tcp[16] = (u8)(tc >> 8); tcp[17] = (u8)tc;
+    return net_send_frame(frame, 14 + total);
+}
+
+bool NetHttpGet(const char* host, const char* path, char* out, usize cap)
+{
+    if (!host || !*host || !out || !cap || g_count < 1) return false;
+    out[0] = 0;
+    u8 ip[4];
+    if (!NetDnsResolve(host, ip)) {
+        serial_printf("Net: HTTP DNS failed for %s\n", host);
+        return false;
+    }
+    const NetDevice& d = g_devs[0];
+    u8 gwIp[4] = { 10, 0, 2, 2 };
+    u8 gwMac[6];
+    if (!arp_resolve(gwIp, gwMac)) return false;
+
+    u32 seq = 0x12345678u;
+    if (!net_send_tcp(gwMac, ip, 0x02, seq, 0, nullptr, 0)) return false;
+    u8 frame[2048];
+    u32 peerSeq = 0;
+    bool handshaken = false;
+    for (u32 i = 0; i < 3000 && !handshaken; ++i) {
+        usize len = sizeof(frame);
+        if (!net_wait_frame(frame, &len, 1)) continue;
+        if (len < 54 || frame[12] != 0x08 || frame[13] != 0x00 || frame[23] != 6) continue;
+        if (memcmp(frame + 26, ip, 4) != 0) continue;
+        const u8* tcp = frame + 34;
+        if ((tcp[13] & 0x12) != 0x12) continue;    // SYN+ACK
+        peerSeq = ((u32)tcp[4] << 24) | ((u32)tcp[5] << 16) |
+                  ((u32)tcp[6] << 8) | tcp[7];
+        handshaken = true;
+    }
+    if (!handshaken) return false;
+
+    char request[512];
+    usize rn = 0;
+    auto append = [&](const char* s) {
+        while (*s && rn + 1 < sizeof(request)) request[rn++] = *s++;
+    };
+    append("GET ");
+    append(path && *path ? path : "/");
+    append(" HTTP/1.0\r\nHost: ");
+    append(host);
+    append("\r\nConnection: close\r\n\r\n");
+    seq += 1;
+    u32 ack = peerSeq + 1;
+    net_send_tcp(gwMac, ip, 0x18, seq, ack, (const u8*)request, rn);
+
+    usize used = 0;
+    for (u32 i = 0; i < 6000 && used + 1 < cap; ++i) {
+        usize len = sizeof(frame);
+        if (!net_wait_frame(frame, &len, 1)) continue;
+        if (len < 54 || frame[12] != 0x08 || frame[13] != 0x00 || frame[23] != 6) continue;
+        if (memcmp(frame + 26, ip, 4) != 0) continue;
+        const u8* tcp = frame + 34;
+        u16 sport = (u16)((tcp[0] << 8) | tcp[1]);
+        if (sport != 80) continue;
+        u32 off = (u32)(tcp[12] >> 4) * 4;
+        if (34 + off > len) continue;
+        usize payload = len - 34 - off;
+        if (!payload) continue;
+        if (used + payload + 1 > cap) payload = cap - used - 1;
+        memcpy(out + used, tcp + off, payload);
+        used += payload;
+        out[used] = 0;
+        if (tcp[13] & 0x01) break;                 // FIN
+    }
+    return used > 0;
+}
+
+bool NetDnsResolve(const char* host, u8 ip[4])
+{
+    if (!host || !*host || !ip || g_count < 1) return false;
+    const NetDevice& d = g_devs[0];
+    u8 dnsIp[4] = { 10, 0, 2, 3 };
+    u8 gwMac[6];
+    if (!arp_resolve(dnsIp, gwMac)) {
+        serial_printf("Net: DNS gateway ARP failed\n");
+        return false;
+    }
+    u8 query[512];
+    usize q = 0;
+    u16 txid = be16(0x4E4F);
+    query[q++] = (u8)(txid >> 8); query[q++] = (u8)txid;
+    query[q++] = 0x01; query[q++] = 0x00;
+    query[q++] = 0; query[q++] = 1;
+    query[q++] = 0; query[q++] = 0;
+    query[q++] = 0; query[q++] = 0;
+    query[q++] = 0; query[q++] = 0;
+    const char* label = host;
+    while (*label) {
+        const char* dot = net_strchr(label, '.');
+        usize n = dot ? (usize)(dot - label) : strlen(label);
+        if (!n || n > 63 || q + n + 1 > sizeof(query)) return false;
+        query[q++] = (u8)n;
+        memcpy(query + q, label, n);
+        q += n;
+        if (!dot) break;
+        label = dot + 1;
+    }
+    query[q++] = 0;
+    query[q++] = 0; query[q++] = 1;
+    query[q++] = 0; query[q++] = 1;
+    if (!net_send_udp_to(gwMac, d.ip, dnsIp, 0x4E4F, 53, query, q))
+        return false;
+
+    u8 frame[2048];
+    for (u32 i = 0; i < 1200; ++i) {
+        usize len = sizeof(frame);
+        if (!net_wait_frame(frame, &len, 1)) continue;
+        if (len < 42 || frame[12] != 0x08 || frame[13] != 0x00) continue;
+        if (frame[23] != 17) continue;
+        if (memcmp(frame + 26, dnsIp, 4) != 0) continue;
+        usize udp = 14 + ((frame[16] << 8) | frame[17]);
+        if (len < udp + 8 || udp + 8 > len) continue;
+        const u8* p = frame + udp + 8;
+        if (p[0] != 0x4E || p[1] != 0x4F) continue;
+        if (!(p[2] & 0x80) || (p[3] & 0x0F) != 0) continue;
+        u16 answers = (u16)((p[6] << 8) | p[7]);
+        if (!answers) continue;
+        usize off = 12;
+        for (u16 a = 0; a < answers; ++a) {
+            while (off < len && p[off]) off += p[off] + 1;
+            off += 5;
+            if (off + 12 > len || p[off] != 0 || p[off + 1] != 1) break;
+            if ((p[off + 8] << 8 | p[off + 9]) != 4) break;
+            memcpy(ip, p + off + 10, 4);
+            return true;
+        }
+    }
+    return false;
 }

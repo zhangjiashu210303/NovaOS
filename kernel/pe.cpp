@@ -1,5 +1,6 @@
 #include "pe.h"
 #include "fs.h"
+#include "bootfs.h"
 #include "heap.h"
 #include "shell.h"
 #include "gpu.h"
@@ -11,24 +12,42 @@
 #include "win32.h"
 #include "wm.h"
 #include "ramfs.h"
+#include "dll.h"
+#include "teb.h"
 
 // Minimal PE32+ loader.  It maps sections into a heap block, applies base
-// relocations, resolves imports against the native API plus a small Win32
-// shim, and calls the image entry point.  It is intentionally small: no TLS,
-// no exception unwinding, no DLL loader and no full Win32 subsystem.
+// relocations, resolves imports against the native API plus the Win32 shim,
+// initialises the image TLS directory, and calls the entry point.  It is not
+// a full Windows subsystem: no exception unwinding and no window manager.
 
 static u64 g_jmp[10];
 static int g_exitCode = 0;
+static u64 w_ordinalStub() { return 0; }
 
 // Programs call nova_print in small pieces ("ticks: ", the number, "\n").
 // The shell works line-at-a-time, so buffer until a newline arrives.
 static char g_outLine[512];
 static usize g_outLen = 0;
 
+// Python output can be captured for the GUI editor's output panel.
+static char g_pyOutput[8192];
+static u32  g_pyOutLen = 0;
+static bool g_pyCapture = false;
+
 static void api_flush_line()
 {
     g_outLine[g_outLen] = 0;
-    ShellPrint("%s\n", g_outLine);
+    if (g_pyCapture) {
+        usize n = strlen(g_outLine);
+        if (g_pyOutLen + n + 2 < sizeof(g_pyOutput)) {
+            memcpy(g_pyOutput + g_pyOutLen, g_outLine, n);
+            g_pyOutLen += (u32)n;
+            g_pyOutput[g_pyOutLen++] = '\n';
+            g_pyOutput[g_pyOutLen] = 0;
+        }
+    } else {
+        ShellPrint("%s\n", g_outLine);
+    }
     g_outLen = 0;
 }
 
@@ -76,6 +95,32 @@ static void* api_alloc(unsigned long long n) { return kmalloc((usize)n, 16); }
 static unsigned api_width() { return (unsigned)GpuWidth(); }
 static unsigned api_height() { return (unsigned)GpuHeight(); }
 static void api_beep(unsigned hz) { AudioBeep(hz ? (u32)hz : 440u, 200); }
+// Run the RustPython PE on a script kept in the RAM drive and collect its
+// console output.  A GUI app calls this from its Run button.
+static void api_python_run(const char* script)
+{
+    if (!script) return;
+    u32 len = (u32)strlen(script);
+    if (!RamFsWrite("__PYRUN__.PY", script, len, false)) return;
+    g_pyOutput[0] = 0;
+    g_pyOutLen = 0;
+    g_outLen = 0;
+    PeSetArg("N:\\__PYRUN__.PY");
+    g_pyCapture = true;
+    PeRunFile("PYTHON.EXE");
+    g_pyCapture = false;
+    PeSetArg("");
+}
+static u32 api_python_output(char* buf, u32 cap)
+{
+    u32 n = g_pyOutLen < cap ? g_pyOutLen : cap ? cap - 1 : 0;
+    if (buf && cap) {
+        memcpy(buf, g_pyOutput, n);
+        buf[n] = 0;
+    }
+    return g_pyOutLen;
+}
+
 static void api_exit(int code)
 {
     if (g_outLen)
@@ -263,8 +308,15 @@ static void api_get_arg(char* out, unsigned cap)
 }
 
 void PeSetArg(const char* s) { api_set_arg(s); }
+const char* PeGetArg() { return g_launchArg; }
 
 static void* g_imageBase = nullptr;
+
+struct DllProcessScope {
+    DllProcessScope() { DllProcessBegin(); }
+    ~DllProcessScope() { DllProcessEnd(); }
+};
+
 static char g_exeName[64] = "PROGRAM.EXE";
 
 // ---------------------------------------------------------------------------
@@ -283,6 +335,8 @@ static const ApiEntry kApi[] = {
     { "nova_width",     reinterpret_cast<void (*)()>(api_width) },
     { "nova_height",    reinterpret_cast<void (*)()>(api_height) },
     { "nova_beep",      reinterpret_cast<void (*)()>(api_beep) },
+    { "nova_python_run", reinterpret_cast<void (*)()>(api_python_run) },
+    { "nova_python_output", reinterpret_cast<void (*)()>(api_python_output) },
     { "nova_exit",      reinterpret_cast<void (*)()>(api_exit) },
     { "nova_color",     reinterpret_cast<void (*)()>(GpuColor) },
     { "nova_window_create",   reinterpret_cast<void (*)()>(api_win_create) },
@@ -311,7 +365,7 @@ static const ApiEntry kApi[] = {
     { "nova_get_arg",         reinterpret_cast<void (*)()>(api_get_arg) },
 };
 
-static u64 resolve_import(const char* name)
+u64 PeResolveNative(const char* name)
 {
     for (usize i = 0; i < sizeof(kApi) / sizeof(kApi[0]); ++i)
         if (strcmp(kApi[i].name, name) == 0)
@@ -339,37 +393,51 @@ int PeRunFile(const char* path)
         return -1;
     }
 
+    DllProcessScope dllScope;
+
     // Expose the bare file name as the command line / image name.
-    {
-        const char* base = path;
-        for (const char* p = path; *p; ++p)
-            if (*p == '\\' || *p == '/')
-                base = p + 1;
-        copy_cstr(g_exeName, sizeof(g_exeName), base);
-    }
+    const char* base = path;
+    for (const char* p = path; *p; ++p)
+        if (*p == '\\' || *p == '/')
+            base = p + 1;
+    copy_cstr(g_exeName, sizeof(g_exeName), base);
+
+    // Import failures inside a guest are otherwise opaque ("No module named
+    // ..."), so the shell exposes `fstrace N` to log the shim's answers.
 
     usize fileSize = FsFileSize(path);
     if (!fileSize) {
         ShellPrint("run: '%s' not found or empty\n", path);
         return -1;
     }
-    if (fileSize > 16 * 1024 * 1024) {
+    if (fileSize > 192 * 1024 * 1024) {
         ShellPrint("run: '%s' is too large (%u bytes)\n", path, (u32)fileSize);
         return -1;
     }
 
-    u8* file = (u8*)kmalloc(fileSize + 16, 16);
-    if (!file) {
-        ShellPrint("run: out of memory for file buffer\n");
-        return -1;
-    }
-    usize got = FsReadFile(path, file, fileSize + 1);
-    if (!got) {
-        ShellPrint("run: cannot read '%s'\n", path);
-        return -1;
-    }
-    if (got > fileSize)
+    // Preloaded images already sit in the boot set: map them in place instead
+    // of copying another 40+ MiB into a bump heap that never reclaims.
+    u8* file = nullptr;
+    usize got = 0;
+    usize bootSize = 0;
+    const void* boot = BootFsDataName(base, &bootSize);
+    if (boot && bootSize >= fileSize) {
+        file = (u8*)boot;
         got = fileSize;
+    } else {
+        file = (u8*)kmalloc(fileSize + 16, 16);
+        if (!file) {
+            ShellPrint("run: out of memory for file buffer\n");
+            return -1;
+        }
+        got = FsReadFile(path, file, fileSize + 1);
+        if (!got) {
+            ShellPrint("run: cannot read '%s'\n", path);
+            return -1;
+        }
+        if (got > fileSize)
+            got = fileSize;
+    }
 
     if (got < 0x40 || file[0] != 'M' || file[1] != 'Z') {
         ShellPrint("run: '%s' is not a PE image (no MZ header)\n", path);
@@ -405,7 +473,7 @@ int PeRunFile(const char* path)
     u32 sizeOfImage = r32(opt + 56);
     u32 sizeOfHdrs  = r32(opt + 60);
     u32 numDirs     = r32(opt + 108);
-    if (sizeOfImage == 0 || sizeOfImage > 64 * 1024 * 1024) {
+    if (sizeOfImage == 0 || sizeOfImage > 128 * 1024 * 1024) {
         ShellPrint("run: '%s' has a bad image size (%u)\n", path, sizeOfImage);
         return -3;
     }
@@ -413,9 +481,11 @@ int PeRunFile(const char* path)
         numDirs = 16;
 
     u32 relocRva = 0, relocSize = 0, importRva = 0, importSize = 0;
+    u32 tlsRva = 0, tlsSize = 0;
     const u8* dirs = opt + 112;
     if (numDirs > 5) { relocRva = r32(dirs + 5 * 8); relocSize = r32(dirs + 5 * 8 + 4); }
     if (numDirs > 1) { importRva = r32(dirs + 1 * 8); importSize = r32(dirs + 1 * 8 + 4); }
+    if (numDirs > 9) { tlsRva = r32(dirs + 9 * 8); tlsSize = r32(dirs + 9 * 8 + 4); }
 
     u8* img = (u8*)kmalloc_aligned(sizeOfImage, 4096);
     if (!img) {
@@ -424,6 +494,7 @@ int PeRunFile(const char* path)
     }
     memset(img, 0, sizeOfImage);
     g_imageBase = img;
+    DllSetMain(g_exeName, img, sizeOfImage);
 
     // Copy headers (some images read them at runtime).
     u32 hdr = sizeOfHdrs < got ? sizeOfHdrs : (u32)got;
@@ -454,6 +525,21 @@ int PeRunFile(const char* path)
             copy = (u32)(got - roff);
         if (copy)
             memcpy(img + vaddr, file + roff, copy);
+    }
+
+    // TLS directory, read before relocations so its fields are still preferred
+    // VAs and can be converted to RVAs with the image's own ImageBase.
+    u64 tlsStartRva = 0, tlsEndRva = 0, tlsIndexRva = 0, tlsCallbacksRva = 0;
+    u32 tlsZero = 0;
+    if (tlsRva && tlsSize >= 40 && tlsRva + 40 <= sizeOfImage) {
+        const u8* td = img + tlsRva;
+        u64 s = r64(td + 0), e = r64(td + 8);
+        u64 idx = r64(td + 16), cb = r64(td + 24);
+        tlsZero = r32(td + 32);
+        if (s >= imageBase) tlsStartRva = s - imageBase;
+        if (e >= imageBase) tlsEndRva = e - imageBase;
+        if (idx >= imageBase) tlsIndexRva = idx - imageBase;
+        if (cb >= imageBase) tlsCallbacksRva = cb - imageBase;
     }
 
     // Base relocations (we always load at a heap address, not ImageBase).
@@ -522,6 +608,11 @@ int PeRunFile(const char* path)
                 copy_cstr(dll, sizeof(dll), (const char*)img + nameRva);
             else
                 strcpy(dll, "?");
+            // Load real dependencies (TESTDLL.dll, ...).  System DLLs resolve
+            // to the built-in shim and need no file.
+            void* dep = DllLoad(dll);
+            if (!dep)
+                ShellPrint("run: warning: cannot load '%s'; trying built-in imports\n", dll);
             for (u32 j = 0;; ++j) {
                 u64 at = (u64)thunkRva + (u64)j * 8;
                 u64 iat = (u64)ft + (u64)j * 8;
@@ -531,8 +622,15 @@ int PeRunFile(const char* path)
                 if (!thunk)
                     break;
                 if (thunk & 0x8000000000000000ULL) {
-                    ShellPrint("run: ordinal imports are not supported\n");
-                    return -6;
+                    // Ordinal imports (e.g. EAUT32.dll #9 pulled in by the SSL
+                    // crates) have no name table.  Map them to a harmless stub
+                    // instead of refusing to load the whole image.
+                    char key[96];
+                    format(key, sizeof(key), "%s#%u", dll, (u32)(thunk & 0xFFFF));
+                    u64 target = (u64)(usize)Win32Resolve(key);
+                    if (!target) target = (u64)(usize)&w_ordinalStub;
+                    memcpy(img + iat, &target, 8);
+                    continue;
                 }
                 u64 nrva = thunk & 0x7FFFFFFFULL;
                 if (nrva + 2 >= sizeOfImage)
@@ -540,15 +638,19 @@ int PeRunFile(const char* path)
                 const char* fname = (const char*)img + nrva + 2;   // skip Hint
                 char fnName[96];
                 copy_cstr(fnName, sizeof(fnName), fname);
-                u64 target = resolve_import(fnName);
+                u64 target = DllResolveExport(dll, fnName);
                 if (!target) {
                     ShellPrint("run: unresolved import '%s' (from %s)\n", fnName, dll);
                     return -6;
                 }
                 memcpy(img + iat, &target, 8);
-                serial_printf("PE: import %s!%s -> %p\n", dll, fnName, target);
             }
         }
+    }
+
+    if (tlsIndexRva || tlsStartRva) {
+        TlsRegisterImage(img, sizeOfImage, tlsStartRva, tlsEndRva,
+                         tlsIndexRva, tlsCallbacksRva, tlsZero);
     }
 
     if (entryRva >= sizeOfImage) {
@@ -561,6 +663,9 @@ int PeRunFile(const char* path)
     ShellPrint("run: '%s' PE32+ image=%u KB base=%p entry=%p\n",
                path, sizeOfImage / 1024, (void*)(usize)img, (void*)(usize)entry);
 
+    ShellPrint("run: image %u KB, heap %u/%u KB used\n",
+               (u32)(sizeOfImage / 1024), (u32)(HeapUsed() / 1024),
+               (u32)(HeapCapacity() / 1024));
     g_exitCode = 0;
     g_outLen = 0;
     Win32SetHooks(api_write_n, api_exit);

@@ -14,6 +14,11 @@ const char* BootFsName(int index);
 const void* BootFsData(int index);
 usize BootFsSize(int index);
 
+int   BootFsIndex(const char* name);
+// Zero-copy view of a boot file (no heap allocation).  Used for the large
+// Python standard-library archive, where a 40 MiB copy would not fit twice.
+const void* BootFsDataName(const char* name, usize* size);
+
 usize BootFsFileSize(const char* name);
 usize BootFsReadFile(const char* name, void* out, usize cap);
 void  BootFsList(char* out, usize cap);

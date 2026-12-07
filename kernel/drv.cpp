@@ -1,6 +1,7 @@
 #include "drv.h"
 #include "format.h"
 #include "serial.h"
+#include "usb.h"
 
 // Generic PCI driver registry.  Each detected function becomes a NovaDevice;
 // registered drivers are offered every matching device at boot.
@@ -64,6 +65,7 @@ void DrvInitAll()
 {
     if (g_scanned) return;
     g_scanned = true;
+    UsbInitDriver();
     DrvRegister(&g_generic);
     for (u32 bus = 0; bus < 256 && g_deviceCount < MAX_DEVICES; ++bus)
         for (u32 slot = 0; slot < 32 && g_deviceCount < MAX_DEVICES; ++slot)

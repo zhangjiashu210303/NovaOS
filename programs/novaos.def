@@ -33,3 +33,5 @@ EXPORTS
     nova_fs_count
     nova_fs_name
     nova_get_arg
+    nova_python_run
+    nova_python_output

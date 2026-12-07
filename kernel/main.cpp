@@ -10,6 +10,7 @@
 #include "gpu_drv.h"
 #include "ata.h"
 #include "ntfs.h"
+#include "exfat.h"
 #include "fs.h"
 #include "bootfs.h"
 #include "audio.h"
@@ -91,6 +92,55 @@ static void modes_add(const char* s)
 // The ESP root handle is kept open until just before ExitBootServices so the
 // kernel can persist diagnostics (MODES.TXT) for the user to read on a PC.
 static EFI_FILE_PROTOCOL* g_bootRoot = nullptr;
+static EFI_FILE_PROTOCOL* g_diagRoot = nullptr;
+static char g_bootDiag[1024];
+static usize g_bootDiagLen = 0;
+
+static void boot_diag(const char* line)
+{
+    if (!line) return;
+    while (*line && g_bootDiagLen + 1 < sizeof(g_bootDiag))
+        g_bootDiag[g_bootDiagLen++] = *line++;
+    g_bootDiag[g_bootDiagLen++] = '\n';
+    g_bootDiag[g_bootDiagLen] = 0;
+}
+
+static void boot_delete_root(EFI_FILE_PROTOCOL* root, const char* name)
+{
+    if (!root || !name) return;
+    CHAR16 path[128];
+    usize o = 0;
+    path[o++] = '\\';
+    for (usize i = 0; name[i] && o + 1 < 127; ++i)
+        path[o++] = (CHAR16)name[i];
+    path[o] = 0;
+    EFI_FILE_PROTOCOL* f = nullptr;
+    if (root->Open(root, &f, path, EFI_FILE_MODE_READ, 0) == EFI_SUCCESS && f) {
+        f->Delete(f);
+        f->Close(f);
+    }
+}
+
+static bool boot_write_root_text(EFI_FILE_PROTOCOL* root, const char* name,
+                                 const char* text, usize len)
+{
+    if (!root || !name) return false;
+    CHAR16 path[128];
+    usize o = 0;
+    path[o++] = '\\';
+    for (usize i = 0; name[i] && o + 1 < 127; ++i)
+        path[o++] = (CHAR16)name[i];
+    path[o] = 0;
+    EFI_FILE_PROTOCOL* f = nullptr;
+    if (root->Open(root, &f, path, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE |
+                   EFI_FILE_MODE_CREATE, 0) != EFI_SUCCESS || !f)
+        return false;
+    UINTN sz = (UINTN)len;
+    bool ok = (f->Write(f, &sz, (void*)text) == EFI_SUCCESS);
+    f->Flush(f);
+    f->Close(f);
+    return ok;
+}
 
 static bool boot_write_text(const char* name, const char* text, usize len)
 {
@@ -138,7 +188,10 @@ static bool preload_wanted(const char* name)
 {
     return name_ends_with(name, ".EXE") || name_ends_with(name, ".CMD") ||
            name_ends_with(name, ".BAT") || name_ends_with(name, ".CFG") ||
-           name_ends_with(name, ".TXT") || name_ends_with(name, ".APP");
+           name_ends_with(name, ".TXT") || name_ends_with(name, ".APP") ||
+           name_ends_with(name, ".DLL") || name_ends_with(name, ".PY") ||
+           name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
+           name_ends_with(name, ".DAT");
 }
 
 static void u16_to_ascii(const CHAR16* src, char* dst, usize cap)
@@ -218,11 +271,14 @@ static void preload_one(EFI_FILE_PROTOCOL* root, const CHAR16* path,
     EFI_FILE_PROTOCOL* f = nullptr;
     if (!efi_open_path(root, path, &f)) {
         serial_printf("BOOTFS: open failed for %s\n", name);
+        char line[160];
+        format(line, sizeof(line), "open failed: %s", name);
+        boot_diag(line);
         return;
     }
     u8* data = nullptr;
     usize size = 0;
-    if (efi_read_all(f, &data, &size, 8 * 1024 * 1024)) {
+    if (efi_read_all(f, &data, &size, 128 * 1024 * 1024)) {
         BootFsAdd(name, data, size);
         serial_printf("BOOTFS: %s (%u bytes)\n", name, (u32)size);
         if (name_ends_with(name, "GPU.CFG") && size < sizeof(g_cfgText)) {
@@ -242,13 +298,21 @@ static void preload_dir(EFI_FILE_PROTOCOL* root, const CHAR16* dirPath)
     EFI_FILE_PROTOCOL* dir = nullptr;
     if (!efi_open_path(root, dirPath, &dir)) {
         serial_printf("BOOTFS: cannot open \\NOVAOS directory\n");
+        boot_diag("dir \\NOVAOS open FAILED");
         return;
     }
+    boot_diag("dir \\NOVAOS opened");
 
     u8 buf[1024];
     for (;;) {
         UINTN size = sizeof(buf);
         EFI_STATUS st = dir->Read(dir, &size, buf);
+        {
+            char line[160];
+            format(line, sizeof(line), "dir read status=%llu size=%u info=%u",
+                   (unsigned long long)st, (u32)size, (u32)sizeof(EFI_FILE_INFO));
+            boot_diag(line);
+        }
         if (st != EFI_SUCCESS || size < sizeof(EFI_FILE_INFO))
             break;
         EFI_FILE_INFO* fi = (EFI_FILE_INFO*)buf;
@@ -260,9 +324,16 @@ static void preload_dir(EFI_FILE_PROTOCOL* root, const CHAR16* dirPath)
         serial_printf("BOOTFS: dir entry '%s' attr=%llx size=%llu\n",
                       name, (unsigned long long)fi->Attribute,
                       (unsigned long long)fi->FileSize);
+        {
+            char line[160];
+            format(line, sizeof(line), "entry '%s' attr=%llx size=%u wanted=%d",
+                   name, (unsigned long long)fi->Attribute,
+                   (u32)fi->FileSize, (int)preload_wanted(name));
+            boot_diag(line);
+        }
         if (!preload_wanted(name))
             continue;
-        if (fi->FileSize > 8 * 1024 * 1024)
+        if (fi->FileSize > 128 * 1024 * 1024)
             continue;
 
         CHAR16 full[256];
@@ -296,15 +367,33 @@ static void ascii_to_u16(const char* src, CHAR16* dst, usize cap)
 static void preload_manifest(EFI_FILE_PROTOCOL* root)
 {
     EFI_FILE_PROTOCOL* f = nullptr;
-    if (!efi_open_path(root, (CHAR16*)L"\\NOVAOS\\PROGRAMS.LST", &f))
+    static const CHAR16* manifestPaths[] = {
+        (CHAR16*)L"\\NOVAOS\\PROGRAMS.LST",
+        (CHAR16*)L"NOVAOS\\PROGRAMS.LST",
+        (CHAR16*)L"\\PROGRAMS.LST",
+        (CHAR16*)L"PROGRAMS.LST",
+    };
+    for (u32 p = 0; p < 4 && !f; ++p)
+        efi_open_path(root, manifestPaths[p], &f);
+    if (!f) {
+        boot_diag("manifest open FAILED");
         return;
+    }
+    boot_diag("manifest opened");
     u8* data = nullptr;
     usize size = 0;
     if (!efi_read_all(f, &data, &size, 64 * 1024)) {
+        boot_diag("manifest read FAILED");
         f->Close(f);
         return;
     }
     f->Close(f);
+    {
+        char line[160];
+        format(line, sizeof(line), "manifest bytes=%u first=%02X %02X",
+               (u32)size, size > 0 ? data[0] : 0, size > 1 ? data[1] : 0);
+        boot_diag(line);
+    }
 
     char* text = (char*)data;
     usize i = 0;
@@ -335,8 +424,62 @@ static void preload_manifest(EFI_FILE_PROTOCOL* root)
         while (full[o]) ++o;
         ascii_to_u16(name, full + o, 256 - o);
         preload_one(root, full, name);
+
+        // Some firmwares expose a NOVAOS directory handle that reads as empty
+        // even though the same files exist at the volume root.  Fall back to
+        // the root path when the subdirectory load produced nothing.
+        if (!BootFsFileSize(name)) {
+            CHAR16 rootPath[256];
+            ascii_to_u16(name, rootPath, 256);
+            preload_one(root, rootPath, name);
+        }
     }
     serial_printf("BOOTFS: manifest processed\n");
+}
+
+// Try one FAT volume.  Returns the number of files loaded from \NOVAOS.
+// On real hardware the firmware may expose several SimpleFileSystem handles;
+// the first one is often an internal ESP with no NovaOS directory.
+static int preload_attempt(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* sfs)
+{
+    if (!sfs) return 0;
+    EFI_FILE_PROTOCOL* root = nullptr;
+    EFI_STATUS ost = sfs->OpenVolume(sfs, &root);
+    {
+        char line[160];
+        format(line, sizeof(line), "OpenVolume status=%llu root=%p",
+               (unsigned long long)ost, (void*)root);
+        boot_diag(line);
+    }
+    if (ost != EFI_SUCCESS || !root) return 0;
+    if (!g_diagRoot) g_diagRoot = root;
+
+    int before = BootFsCount();
+    preload_manifest(root);
+    preload_dir(root, (CHAR16*)L"\\NOVAOS");
+    if (BootFsCount() == before)
+        preload_dir(root, (CHAR16*)L"NOVAOS");   // some firmwares reject leading '\\'
+    int loaded = BootFsCount() - before;
+    {
+        char line[160];
+        format(line, sizeof(line), "NOVAOS files loaded=%d total=%d",
+               loaded, BootFsCount());
+        boot_diag(line);
+        int li = BootFsIndex("PYTHON.LIB");
+        if (li < 0) {
+            boot_diag("PYLIB: PYTHON.LIB NOT preloaded");
+        } else {
+            format(line, sizeof(line), "PYLIB: PYTHON.LIB %u bytes",
+                   (u32)BootFsSize(li));
+            boot_diag(line);
+        }
+    }
+    if (loaded <= 0) {
+        if (g_diagRoot != root) root->Close(root);
+        return 0;
+    }
+    g_bootRoot = root;
+    return loaded;
 }
 
 static void preload_boot_files(EFI_HANDLE imageHandle)
@@ -348,40 +491,63 @@ static void preload_boot_files(EFI_HANDLE imageHandle)
     serial_printf("BOOTFS: loaded-image status=%llu li=%p\n",
                   (unsigned long long)lst, (void*)li);
 
-    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* sfs = nullptr;
+    // 1. Prefer the volume the boot image came from.
     if (li && li->DeviceHandle) {
-        EFI_STATUS sst = ((EFI_HANDLE_PROTOCOL)gBS->HandleProtocol)(
-            li->DeviceHandle, (EFI_GUID*)&EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
-            (void**)&sfs);
-        serial_printf("BOOTFS: SFS on device status=%llu sfs=%p\n",
-                      (unsigned long long)sst, (void*)sfs);
-    }
-    if (!sfs) {
-        EFI_STATUS sst = gBS->LocateProtocol(
-            (EFI_GUID*)&EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, nullptr,
-            (void**)&sfs);
-        serial_printf("BOOTFS: LocateProtocol SFS status=%llu sfs=%p\n",
-                      (unsigned long long)sst, (void*)sfs);
+        EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* sfs = nullptr;
+        ((EFI_HANDLE_PROTOCOL)gBS->HandleProtocol)(li->DeviceHandle,
+                            (EFI_GUID*)&EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+                            (void**)&sfs);
+        int n = preload_attempt(sfs);
+        serial_printf("BOOTFS: image volume loaded %d file(s)\n", n);
+        if (n > 0) goto found;
     }
 
-    EFI_FILE_PROTOCOL* root = nullptr;
-    if (!sfs) {
-        serial_printf("BOOTFS: no simple file system\n");
-        return;
+    // 2. Fall back to the first registered filesystem.
+    {
+        EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* sfs = nullptr;
+        gBS->LocateProtocol((EFI_GUID*)&EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+                            nullptr, (void**)&sfs);
+        int n = preload_attempt(sfs);
+        serial_printf("BOOTFS: default volume loaded %d file(s)\n", n);
+        if (n > 0) goto found;
     }
-    EFI_STATUS ost = sfs->OpenVolume(sfs, &root);
-    serial_printf("BOOTFS: OpenVolume status=%llu root=%p\n",
-                  (unsigned long long)ost, (void*)root);
-    if (ost != EFI_SUCCESS || !root)
-        return;
 
-    preload_one(root, (CHAR16*)L"\\NOVAOS\\GPU.CFG", "GPU.CFG");
-    preload_one(root, (CHAR16*)L"\\GPU.CFG", "GPU.CFG");
-    preload_manifest(root);
-    preload_dir(root, (CHAR16*)L"\\NOVAOS");
-    // Keep the volume open until just before ExitBootServices so the mode
-    // diagnostics (MODES.TXT) can be written for real-hardware troubleshooting.
-    g_bootRoot = root;
+    // 3. Scan every SimpleFileSystem handle until \NOVAOS is found.
+    {
+        typedef EFI_STATUS (EFIAPI *LocateHandleBufferFn)(
+            int SearchType, EFI_GUID* Protocol, void* NotificationData,
+            UINTN* NumberOfHandles, EFI_HANDLE** Buffer);
+        LocateHandleBufferFn locateHandles = (LocateHandleBufferFn)gBS->LocateHandleBuffer;
+        if (locateHandles) {
+            UINTN count = 0;
+            EFI_HANDLE* handles = nullptr;
+            EFI_STATUS st = locateHandles(2 /* ByProtocol */,
+                (EFI_GUID*)&EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+                nullptr, &count, &handles);
+            serial_printf("BOOTFS: enumerate SFS status=%llu count=%u\n",
+                          (unsigned long long)st, (u32)count);
+            if (st == EFI_SUCCESS && handles) {
+                for (UINTN i = 0; i < count; ++i) {
+                    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* sfs = nullptr;
+                    st = ((EFI_HANDLE_PROTOCOL)gBS->HandleProtocol)(handles[i],
+                        (EFI_GUID*)&EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+                        (void**)&sfs);
+                    if (st != EFI_SUCCESS || !sfs) continue;
+                    int n = preload_attempt(sfs);
+                    serial_printf("BOOTFS: SFS[%u] loaded %d file(s)\n", (u32)i, n);
+                    if (n > 0) { gBS->FreePool(handles); goto found; }
+                }
+                gBS->FreePool(handles);
+            }
+        }
+    }
+
+    serial_printf("BOOTFS: no volume containing \\NOVAOS\n");
+    return;
+
+found:
+    preload_one(g_bootRoot, (CHAR16*)L"\\NOVAOS\\GPU.CFG", "GPU.CFG");
+    preload_one(g_bootRoot, (CHAR16*)L"\\GPU.CFG", "GPU.CFG");
     serial_printf("BOOTFS: %d file(s) preloaded, GPU.CFG %s\n",
                   BootFsCount(), g_cfgTextValid ? "found" : "not found");
 }
@@ -425,6 +591,42 @@ static u32 pick_gop_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL* gop,
     if (wantW && wantH && bestLE != 0xFFFFFFFFu)
         return bestLE;             // closest mode that still fits the panel
     return best;                   // otherwise the highest resolution offered
+}
+
+static void shell_entry_on_own_stack()
+{
+    cpu_sti();
+    ShellRun();
+    for (;;)
+        cpu_halt();
+}
+
+static void start_shell_on_own_stack()
+{
+    // Firmware stacks are usually small (64-128 KiB) and their exact size is
+    // not queryable from inside the loaded image.  Give the shell - and every
+    // interpreter it hosts - a measurable stack of our own so native stack
+    // probes report a realistic budget instead of tripping immediately.
+    const u64 stackSize = 2ULL * 1024 * 1024;
+    u8* base = (u8*)kmalloc_aligned((usize)stackSize, 16);
+    if (!base) {
+        serial_printf("TEB: shell stack allocation failed, staying on firmware stack\n");
+        ShellRun();
+        return;
+    }
+    u64 lo = (u64)(usize)base;
+    u64 hi = (lo + stackSize - 256) & ~15ULL;   // keep slack above the first frame
+    TebSetCurrentStackBounds(lo, hi);
+    GdtTss()->rsp0 = hi;
+    Task* self = CurrentTask();
+    if (self) {
+        self->stack_base = lo;
+        self->stack_top = hi;
+    }
+    serial_printf("TEB: shell stack %p..%p (%u KiB)\n",
+                  (void*)lo, (void*)hi, (u32)(stackSize / 1024));
+    cpu_cli();                                 // no interrupt may land mid-switch
+    stack_call(hi, shell_entry_on_own_stack);
 }
 
 static void telemetry_task(u64 arg)
@@ -497,6 +699,33 @@ static void memory_map_total(const void* map, UINTN mapSize, UINTN descSize)
         g_totalRam = total;
 }
 
+// Locate the firmware-provided stack region that contains the current stack
+// pointer.  Interpreter runtimes (RustPython) ask GetCurrentThreadStackLimits
+// how much native stack they may use, so an honest answer is required: the
+// old estimate (rsp - 64 KiB) left only ~32 KiB of headroom and made deeply
+// nested bootstrap code fail with RecursionError on real hardware.
+static void memory_map_stack_bounds(const void* map, UINTN mapSize, UINTN descSize)
+{
+    if (!map || !descSize)
+        return;
+    u64 sp = get_rsp();
+    u8* p = (u8*)map;
+    u8* end = p + mapSize;
+    while (p + descSize <= end) {
+        EFI_MEMORY_DESCRIPTOR* d = (EFI_MEMORY_DESCRIPTOR*)p;
+        u64 lo = d->PhysicalStart;
+        u64 hi = lo + d->NumberOfPages * 4096ULL;
+        if (sp >= lo && sp < hi) {
+            TebSetDefaultStackBounds(lo, hi);
+            serial_printf("TEB: stack region %p..%p (%u KiB)\n",
+                          (void*)lo, (void*)hi, (u32)((hi - lo) / 1024));
+            return;
+        }
+        p += descSize;
+    }
+    serial_printf("TEB: no memory descriptor contains rsp=%p\n", (void*)sp);
+}
+
 static EFI_STATUS exit_boot_services(EFI_HANDLE image)
 {
     UINTN mapSize = 0, mapKey = 0, descSize = 0;
@@ -513,6 +742,7 @@ static EFI_STATUS exit_boot_services(EFI_HANDLE image)
         if (st != EFI_SUCCESS)
             continue;
         memory_map_total(map, mapSize, descSize);
+        memory_map_stack_bounds(map, mapSize, descSize);
         st = gBS->ExitBootServices(image, mapKey);
         if (st == EFI_SUCCESS)
             return EFI_SUCCESS;
@@ -750,14 +980,26 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
         format(tmp, sizeof(tmp), "final    : %ux%u pitch=%u format=%u fb=%p\r\n",
                width, height, pitch, pixfmt, (void*)(usize)fbPhys);
         modes_add(tmp);
-        boot_write_text("MODES.TXT", g_modesTxt, g_modesLen);
-        g_bootRoot->Close(g_bootRoot);
+        // Diagnostics disabled: firmware FAT writes can hang on real USB.
+        // g_diagRoot usually aliases g_bootRoot (both come from the same
+        // OpenVolume), and closing the same protocol object twice makes the
+        // firmware jump through a freed vtable - that was the #GP right after
+        // the GOP mode report.
+        EFI_FILE_PROTOCOL* closing = g_bootRoot;
         g_bootRoot = nullptr;
+        if (g_diagRoot == closing)
+            g_diagRoot = nullptr;
+        closing->Close(closing);
+    }
+    if (g_diagRoot) {
+        // Diagnostics disabled: firmware FAT writes can hang on real USB.
+        g_diagRoot->Close(g_diagRoot);
+        g_diagRoot = nullptr;
     }
 
     // Reserve physically contiguous memory for the kernel heap before the
     // firmware memory map is frozen.  Identity paging makes V == P.
-    const u64 heapPages = 16384;     // 64 MiB (room for a 4K back buffer)
+    const u64 heapPages = 49152;     // 192 MiB
     EFI_PHYSICAL_ADDRESS heapPhys = 0;
     if (gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, heapPages, &heapPhys) != EFI_SUCCESS) {
         con_print("ERROR: heap allocation failed\r\n");
@@ -782,6 +1024,7 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     // Bring up the disk and file system first: GPU.CFG lives on NTFS.
     AtaInit();
     NtfsInit();
+    ExfatInit();
 
     GpuConfig gpuCfg;
     GpuConfigDefaults(&gpuCfg);
@@ -876,6 +1119,7 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     ShellInit();
     serial_printf("Kernel: GUI shell started\n");
     cpu_sti();
-    ShellRun();
-    return EFI_SUCCESS;
+    start_shell_on_own_stack();
+    for (;;)
+        cpu_halt();
 }

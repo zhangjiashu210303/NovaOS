@@ -1,21 +1,68 @@
 // ---------------------------------------------------------------------------
-// Memory: a bump allocator with a 16-byte header so sizes survive frees.
+// Memory: a free-list allocator on top of the kernel's bump heap.  Freed
+// blocks are coalesced and reused, so long-running Rust programs don't
+// exhaust the 64 MiB heap through ordinary allocate/free cycles.
 // ---------------------------------------------------------------------------
 struct MemHdr {
     u64 size;
     u64 magic;
+    MemHdr* next;
+    MemHdr* prev;
+    u32 used;
+    u32 reserved;
 };
 static const u64 MEM_MAGIC = 0x4D454D48444B5231ULL;   // "MEMHDRK1"
+static const usize HDR_SIZE = sizeof(MemHdr);          // 32, already 16-aligned
+// The list must stay sorted by address so coalescing only merges neighbours.
+static MemHdr* g_memHead = nullptr;
+static MemHdr* g_memTail = nullptr;
+
+static void mem_unlink(MemHdr* h)
+{
+    if (h->prev) h->prev->next = h->next;
+    else g_memHead = h->next;
+    if (h->next) h->next->prev = h->prev;
+    else g_memTail = h->prev;
+}
+
+static void mem_link_after(MemHdr* where, MemHdr* h)
+{
+    h->prev = where;
+    h->next = where->next;
+    if (where->next) where->next->prev = h;
+    else g_memTail = h;
+    where->next = h;
+}
 
 static void* mem_alloc(usize size)
 {
     if (size == 0) size = 1;
-    u8* p = (u8*)kmalloc(sizeof(MemHdr) + size, 16);
-    if (!p) { seterr(8); return nullptr; }
-    MemHdr* h = (MemHdr*)p;
+    size = (size + 15) & ~15ULL;
+    for (MemHdr* h = g_memHead; h; h = h->next) {
+        if (h->used || h->size < size) continue;
+        if (h->size >= size + HDR_SIZE + 16) {
+            MemHdr* tail = (MemHdr*)((u8*)h + HDR_SIZE + size);
+            tail->size = h->size - size - HDR_SIZE;
+            tail->magic = MEM_MAGIC;
+            tail->used = 0;
+            mem_link_after(h, tail);
+            h->size = size;
+        }
+        h->used = 1;
+        return (u8*)h + HDR_SIZE;
+    }
+    u8* raw = (u8*)kmalloc(HDR_SIZE + size, 16);
+    if (!raw) { seterr(8); return nullptr; }
+    MemHdr* h = (MemHdr*)raw;
     h->size = size;
     h->magic = MEM_MAGIC;
-    return p + sizeof(MemHdr);
+    h->used = 1;
+    h->prev = g_memTail;
+    h->next = nullptr;
+    if (g_memTail) g_memTail->next = h;
+    else g_memHead = h;
+    g_memTail = h;
+    return raw + HDR_SIZE;
 }
 
 static MemHdr* mem_hdr(void* p)
@@ -23,6 +70,25 @@ static MemHdr* mem_hdr(void* p)
     if (!p) return nullptr;
     MemHdr* h = ((MemHdr*)p) - 1;
     return h->magic == MEM_MAGIC ? h : nullptr;
+}
+
+static void mem_free(void* p)
+{
+    MemHdr* h = mem_hdr(p);
+    if (!h || !h->used) return;
+    h->used = 0;
+    if (h->next && !h->next->used) {
+        MemHdr* n = h->next;
+        h->size += HDR_SIZE + n->size;
+        n->magic = 0;
+        mem_unlink(n);
+    }
+    if (h->prev && !h->prev->used) {
+        MemHdr* p2 = h->prev;
+        p2->size += HDR_SIZE + h->size;
+        h->magic = 0;
+        mem_unlink(h);
+    }
 }
 
 static usize mem_size(void* p)
@@ -35,17 +101,27 @@ static void* mem_realloc(void* p, usize size)
 {
     if (!p) return mem_alloc(size);
     MemHdr* h = mem_hdr(p);
-    if (!h) return nullptr;
+    if (!h || !h->used) return nullptr;
+    if (size <= (usize)h->size) return p;
+    usize need = (size + 15) & ~15ULL;
+    if (h->next && !h->next->used &&
+        h->size + HDR_SIZE + h->next->size >= need) {
+        MemHdr* n = h->next;
+        h->size += HDR_SIZE + n->size;
+        n->magic = 0;
+        mem_unlink(n);
+        h->used = 1;
+        return p;
+    }
     void* np = mem_alloc(size);
     if (!np) return nullptr;
-    usize n = h->size < size ? (usize)h->size : size;
-    memcpy(np, p, n);
-    h->magic = 0;                       // invalidate the old block
+    memcpy(np, p, (usize)h->size);
+    mem_free(p);
     return np;
 }
 
 static void* w_malloc(usize size) { return mem_alloc(size); }
-static void  w_free(void* p) { MemHdr* h = mem_hdr(p); if (h) h->magic = 0; }
+static void  w_free(void* p) { mem_free(p); }
 static void* w_calloc(usize n, usize size)
 {
     usize total = n * size;
@@ -122,7 +198,9 @@ static void* w_VirtualAlloc(void* addr, usize size, u32 type, u32 protect)
 }
 static int w_VirtualFree(void* addr, usize size, u32 type)
 {
-    (void)addr; (void)size; (void)type;
+    if (!addr) { seterr(87); return 0; }
+    if (type & 0x8000) mem_free(addr);      // MEM_RELEASE
+    else memset(addr, 0, size);             // MEM_DECOMMIT
     return 1;
 }
 static int w_VirtualProtect(void* addr, usize size, u32 prot, u32* old)

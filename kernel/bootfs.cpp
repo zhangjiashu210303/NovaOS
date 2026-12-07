@@ -106,6 +106,22 @@ usize BootFsFileSize(const char* name)
     return i < 0 ? 0 : g_files[i].size;
 }
 
+int BootFsIndex(const char* name)
+{
+    return find_file(name);
+}
+
+const void* BootFsDataName(const char* name, usize* size)
+{
+    int i = find_file(name);
+    if (i < 0) {
+        if (size) *size = 0;
+        return nullptr;
+    }
+    if (size) *size = g_files[i].size;
+    return g_files[i].data;
+}
+
 usize BootFsReadFile(const char* name, void* out, usize cap)
 {
     int i = find_file(name);

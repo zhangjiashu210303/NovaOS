@@ -27,3 +27,7 @@ bool NetArpRequest(const u8* targetIp);
 bool NetUdpSend(const u8* targetIp, u16 srcPort, u16 dstPort,
                 const u8* data, usize len);
 u16  NetChecksum(const u8* data, usize len);
+
+// Resolve a hostname through UDP DNS (gateway 10.0.2.3 on QEMU user networking).
+bool NetDnsResolve(const char* host, u8 ip[4]);
+bool NetHttpGet(const char* host, const char* path, char* out, usize cap);

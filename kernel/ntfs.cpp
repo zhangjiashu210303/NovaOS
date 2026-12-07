@@ -251,6 +251,55 @@ static u64 record_size(const u8* rec)
     return 0;
 }
 
+// Parse one INDX index record into the flat snapshot.
+static void parse_index_block(u8* idx, u64* recnos, char (*names)[64],
+                              u64* sizes, int& count, int max)
+{
+    if (memcmp(idx, "INDX", 4)) return;
+    u16 usaOff = rd16(idx + 4);
+    u16 usaCnt = rd16(idx + 6);
+    for (u16 i = 1; i < usaCnt && i * 512 <= g_idxRec; ++i) {
+        usize tail = i * 512 - 2;
+        u16 tmp = rd16(idx + tail);
+        u16 from = rd16(idx + usaOff + i * 2);
+        idx[tail] = (u8)from;
+        idx[tail + 1] = (u8)(from >> 8);
+        idx[usaOff + i * 2] = (u8)tmp;
+        idx[usaOff + i * 2 + 1] = (u8)(tmp >> 8);
+    }
+    u32 entriesOff = rd32(idx + 24);
+    u32 indexLen = rd32(idx + 28);
+    usize p = 24 + entriesOff;
+    usize end = 24 + indexLen;
+    serial_printf("NTFS: INDX off=%u len=%u\n", entriesOff, indexLen);
+    while (p + 16 <= end && count < max) {
+        u64 fref = rd64(idx + p);
+        u16 elen = rd16(idx + p + 8);
+        u16 klen = rd16(idx + p + 10);
+        u16 flags = rd16(idx + p + 12);
+        if (!elen || (flags & 2)) break;
+        if (klen >= 66) {
+            u64 recno = fref & 0xFFFFFFFFFFFFULL;
+            if (read_mft(recno, g_record)) {
+                char name[64];
+                if (record_name(g_record, name, sizeof(name)) && name[0] != '$' &&
+                    strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
+                    bool dup = false;
+                    for (int j = 0; j < count; ++j)
+                        if (strcmp(names[j], name) == 0) dup = true;
+                    if (!dup) {
+                        recnos[count] = recno;
+                        strcpy(names[count], name);
+                        sizes[count] = record_size(g_record);
+                        ++count;
+                    }
+                }
+            }
+        }
+        p += elen;
+    }
+}
+
 // Enumerate entries in root directory index; returns number of records found.
 static int enumerate(u64* recnos, char (*names)[64], u64* sizes, int max)
 {
@@ -296,64 +345,24 @@ static int enumerate(u64* recnos, char (*names)[64], u64* sizes, int max)
     }
 
     // Non-resident $INDEX_ALLOCATION ($I30) holds the bulk of the directory.
+    // Walk every runlist extent and every INDX block inside it; the old code
+    // only read the first 8 KiB and missed files in large directories.
     AttrRef alloc;
     if (find_attr(g_record, 0xA0, &alloc) && alloc.nonres) {
-        usize bytesRead = 0;
-        if (attr_data(g_record, alloc, g_raw, sizeof(g_raw), &bytesRead)) {
-            serial_printf("NTFS: idxalloc bytes=%u first=%c%c%c%c\n", (u32)bytesRead,
-                          g_raw[0] ? g_raw[0] : '?', g_raw[1] ? g_raw[1] : '?',
-                          g_raw[2] ? g_raw[2] : '?', g_raw[3] ? g_raw[3] : '?');
-            for (usize block = 0; block + g_idxRec <= bytesRead; block += g_idxRec) {
-                u8* idx = g_raw + block;
-                if (memcmp(idx, "INDX", 4))
-                    continue;
-                // INDX fixups: apply before parsing.
-                u16 usaOff = rd16(idx + 4);
-                u16 usaCnt = rd16(idx + 6);
-                for (u16 i = 1; i < usaCnt && i * 512 <= g_idxRec; ++i) {
-                    usize tail = (usize)i * 512 - 2;
-                    u16 tmp = rd16(idx + tail);
-                    u16 from = rd16(idx + usaOff + i * 2);
-                    idx[tail] = (u8)from;
-                    idx[tail + 1] = (u8)(from >> 8);
-                    idx[usaOff + i * 2] = (u8)tmp;
-                    idx[usaOff + i * 2 + 1] = (u8)(tmp >> 8);
-                }
-                u32 entriesOff = rd32(idx + 24);
-                u32 indexLen = rd32(idx + 28);
-                usize p = 24 + entriesOff;
-                usize end = 24 + indexLen;
-                serial_printf("NTFS: INDX off=%u len=%u\n", entriesOff, indexLen);
-                while (p + 16 <= end && count < max) {
-                    u64 fref = rd64(idx + p);
-                    u16 elen = rd16(idx + p + 8);
-                    u16 klen = rd16(idx + p + 10);
-                    u16 flags = rd16(idx + p + 12);
-                    if (!elen || (flags & 2))
-                        break;
-                    if (klen >= 66) {
-                        u64 recno = fref & 0xFFFFFFFFFFFFULL;
-                        if (read_mft(recno, g_record)) {
-                            char name[64];
-                            if (record_name(g_record, name, sizeof(name)) && name[0] != '$' &&
-                                strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
-                                bool dup = false;
-                                for (int j = 0; j < count; ++j)
-                                    if (strcmp(names[j], name) == 0)
-                                        dup = true;
-                                if (!dup) {
-                                    recnos[count] = recno;
-                                    strcpy(names[count], name);
-                                    sizes[count] = record_size(g_record);
-                                    ++count;
-                                }
-                            }
-                        }
-                    }
-                    p += elen;
-                }
+        Run runs[64];
+        int n = decode_runs(alloc.bytes, rd16(alloc.bytes + 32), runs, 64);
+        int blocks = 0;
+        for (int i = 0; i < n && count < max; ++i) {
+            u64 bytes = runs[i].count * (u64)g_cluster;
+            if (runs[i].lcn == ~0ULL) continue;  // sparse extent
+            u64 base = runs[i].lcn * (u64)g_cluster;
+            for (u64 off = 0; off + g_idxRec <= bytes && count < max; off += g_idxRec) {
+                if (!read_bytes(base + off, g_raw, g_idxRec)) break;
+                parse_index_block(g_raw, recnos, names, sizes, count, max);
+                ++blocks;
             }
         }
+        serial_printf("NTFS: idxalloc runs=%d blocks=%d entries=%d\n", n, blocks, count);
     }
     return count;
 }

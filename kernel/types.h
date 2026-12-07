@@ -66,6 +66,8 @@ extern "C" {
     void irq_restore(u64 flags);
     u64 get_rsp();
     void context_switch(u64* saveSlot, u64 newRsp);
+    // Switch to a fresh stack and enter fn(); never returns to the caller.
+    void stack_call(u64 newTop, void (*fn)());
     void cpu_halt();
     void cpu_cli();
     void cpu_sti();

@@ -2,6 +2,8 @@
 // Second half of the import table (USER32 / GDI32 / SHELL32 / ADVAPI32) and
 // the public entry points used by the PE loader.
 // ---------------------------------------------------------------------------
+const char* PeGetArg();   // launch argument set by the shell / file manager
+
 static const ApiEntry kWin32Api2[] = {
 #define A(n, f) { n, reinterpret_cast<void (*)()>(f) },
     // USER32
@@ -249,6 +251,7 @@ void Win32BeginRun(const char* exeName, void* imageBase)
 {
     g_imageBase = imageBase;
     g_lastError = 0;
+    TebSetLastError(0);
     g_mainTask = CurrentTask();
     g_stdIn = H_IN;
     g_stdOut = H_OUT;
@@ -260,6 +263,9 @@ void Win32BeginRun(const char* exeName, void* imageBase)
             g_exeName[i] = exeName[i];
         g_exeName[i] = 0;
     }
+    PebSetImageBase(imageBase);
+    Win32SetCommandLine(g_exeName, PeGetArg());
+    Win32EnvInit();
 
     // Reset per-run pools.
     for (int i = 0; i < MAX_FILES; ++i) {

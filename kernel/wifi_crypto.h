@@ -1,0 +1,9 @@
+#pragma once
+
+#include "types.h"
+
+// WPA2-PSK key derivation: PSK = PBKDF2-HMAC-SHA1(passphrase, ssid, 4096, 32).
+void WpaPsk(const char* ssid, const char* password, u8 out[32]);
+
+// Human-readable hex dump for diagnostics (`wifi status`).
+void HexKey(const u8* key, usize len, char* out, usize cap);

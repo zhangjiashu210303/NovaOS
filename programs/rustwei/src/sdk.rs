@@ -113,6 +113,28 @@ pub fn launch_arg() -> [u8; 64] {
     b
 }
 
+// --- RustPython bridge ----------------------------------------------------
+extern "C" {
+    fn nova_python_run(script: *const c_char);
+    fn nova_python_output(out: *mut c_char, cap: u32) -> u32;
+}
+
+/// Execute a Python source string in PYTHON.EXE; output is captured by the
+/// kernel and can be read back with `python_output()`.
+pub fn python_run(script: &str) {
+    let mut buf = [0u8; 8192];
+    let n = script.len().min(buf.len() - 1);
+    buf[..n].copy_from_slice(&script.as_bytes()[..n]);
+    buf[n] = 0;
+    unsafe { nova_python_run(buf.as_ptr() as *const c_char) }
+}
+
+/// Copy the last interpreter output into `out`; returns the full byte length.
+pub fn python_output(out: &mut [u8]) -> u32 {
+    let cap = out.len().min(u32::MAX as usize) as u32;
+    unsafe { nova_python_output(out.as_mut_ptr() as *mut c_char, cap) }
+}
+
 /// A framebuffer colour.  The kernel converts to the GPU's channel order.
 #[inline]
 pub fn color(r: u8, g: u8, b: u8) -> u32 {

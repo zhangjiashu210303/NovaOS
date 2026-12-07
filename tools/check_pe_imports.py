@@ -1,4 +1,4 @@
-import struct, re, sys
+import struct, re, sys, glob, os
 
 d = open(sys.argv[1], 'rb').read()
 e = struct.unpack_from('<I', d, 0x3c)[0]
@@ -38,11 +38,14 @@ while True:
     p += 20
 
 src = ''
-for fn in ('kernel/pe.cpp', 'kernel/win32_api.inc', 'kernel/win32_ui.inc'):
-    src += open(fn, encoding='utf-8').read()
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+files = ['kernel/pe.cpp', 'kernel/dll.cpp'] + [
+    os.path.relpath(p, root) for p in sorted(glob.glob(os.path.join(root, 'kernel/win32_*.inc')))]
+for fn in files:
+    src += open(os.path.join(root, fn), encoding='utf-8').read()
 table = set(re.findall(r'\{ "([A-Za-z0-9_]+)",\s*reinterpret_cast', src))
 table |= set(re.findall(r'A\("([A-Za-z0-9_]+)"', src))
-missing = sorted(set(fns) - table)
+missing = sorted((set(fns) - table) - {''})
 print('imports', len(fns), 'unique', len(set(fns)), 'tabled', len(table))
 print('MISSING', missing)
 trva, tsz = struct.unpack_from('<II', d, dirs + 9*8)

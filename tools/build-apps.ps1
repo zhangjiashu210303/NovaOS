@@ -39,7 +39,8 @@ if (-not (Test-Path $CARGO)) { $CARGO = 'cargo' }
 $apps = @(
     @{ dir = 'rustwei';      crate = 'rustwei'; out = 'RUSTWEI.EXE' },
     @{ dir = 'apps\office';  crate = 'office';  out = 'OFFICE.EXE'  },
-    @{ dir = 'apps\paint';   crate = 'paint';   out = 'PAINT.EXE'   }
+    @{ dir = 'apps\paint';   crate = 'paint';   out = 'PAINT.EXE'   },
+    @{ dir = 'apps\python';  crate = 'pyedit'; out = 'PYEDIT.EXE'  }
 )
 if ($Only.Count -gt 0) { $apps = $apps | Where-Object { $Only -contains $_.out } }
 

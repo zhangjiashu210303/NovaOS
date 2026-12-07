@@ -106,6 +106,7 @@ def main():
         '-drive', 'file=fat:rw:esp,format=raw,if=ide,index=0',
         '-drive', 'file=disk\\ntfs.img,format=raw,if=ide,index=2',
         '-audiodev', 'none,id=snd0', '-device', 'AC97,audiodev=snd0',
+        '-device', 'qemu-xhci',
         '-serial', 'file:build\\serial.log',
         '-monitor', 'tcp:127.0.0.1:4444,server,nowait',
     ]

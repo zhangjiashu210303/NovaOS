@@ -41,6 +41,8 @@ void* kzalloc(usize size, usize align)
     return p;
 }
 
+void kfree(void* p) { (void)p; }
+
 usize HeapUsed() { return g_heap_used; }
 usize HeapCapacity() { return g_heap_size; }
 

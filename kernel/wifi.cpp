@@ -2,6 +2,7 @@
 #include "serial.h"
 #include "format.h"
 #include "paging.h"
+#include "wifi_crypto.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS wireless subsystem.
@@ -26,6 +27,8 @@ static int g_deviceCount = 0;
 static WifiNetwork g_networks[MAX_NETWORKS];
 static int g_networkCount = 0;
 static char g_connectedSsid[33] = { 0 };
+static u8 g_psk[32];
+static bool g_pskValid = false;
 static bool g_connected = false;
 
 static u32 pci_read32(u8 bus, u8 slot, u8 func, u8 offset)
@@ -201,12 +204,24 @@ const WifiNetwork* WifiNetworkAt(int i)
 
 bool WifiConnect(const char* ssid, const char* password)
 {
-    (void)password;                     // WPA handshake belongs in the driver
     if (!ssid || !ssid[0])
         return false;
     WifiScan();
     for (int i = 0; i < g_networkCount; ++i)
         if (strcmp(g_networks[i].ssid, ssid) == 0) {
+            if (g_networks[i].secured) {
+                if (!password || strlen(password) < 8) {
+                    serial_printf("WiFi: WPA2 passphrase must be at least 8 characters\n");
+                    return false;
+                }
+                WpaPsk(ssid, password, g_psk);
+                g_pskValid = true;
+                char keyHex[65];
+                HexKey(g_psk, 32, keyHex, sizeof(keyHex));
+                serial_printf("WiFi: derived PSK %s...\n", keyHex);
+            } else {
+                g_pskValid = false;
+            }
             strncpy(g_connectedSsid, ssid, sizeof(g_connectedSsid) - 1);
             g_connected = true;
             for (int j = 0; j < g_networkCount; ++j)
@@ -248,6 +263,7 @@ void WifiStatusText(char* out, usize cap)
     if (!g_deviceCount)
         format(out, cap, "QEMU demo, %s", g_connected ? "associated" : "idle");
     else
-        format(out, cap, "%s, %s", g_devices[0].name,
-               g_connected ? "associated" : "idle");
+        format(out, cap, "%s, %s%s", g_devices[0].name,
+               g_connected ? "associated" : "idle",
+               g_pskValid ? " (WPA2-PSK)" : "");
 }

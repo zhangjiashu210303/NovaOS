@@ -52,9 +52,14 @@ New-Item -ItemType Directory -Force -Path $appDest | Out-Null
 $patterns = @(
     (Join-Path $root "programs\build\*.EXE"),
     (Join-Path $root "programs\build\*.exe"),
+    (Join-Path $root "programs\build\*.DLL"),
+    (Join-Path $root "programs\build\*.dll"),
     (Join-Path $root "programs\*.CMD"),
     (Join-Path $root "programs\*.cmd"),
     (Join-Path $root "apps\*.EXE"),
+    (Join-Path $root "esp\NOVAOS\*.EXE"),
+    (Join-Path $root "esp\NOVAOS\*.LIB"),
+    (Join-Path $root "esp\NOVAOS\*.PY"),
     (Join-Path $root "disk\GPU.CFG")
 )
 $copied = 0
