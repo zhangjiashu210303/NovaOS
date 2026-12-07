@@ -190,3 +190,12 @@ python tools/push_api.py --owner zhangjiashu210303 --repo NovaOS --verify   # ex
 After an API push the remote commit is content-identical but not the same
 object as the local one, so align them once with
 `git fetch origin && git reset --hard origin/main`.
+
+The interpreter sources live in the nested repo `programs/rustpython`; the
+local deltas (no stacker, 2000 frame limit, doc-blob fallback, importlib
+bootstrap fix) are exported to `patches/rustpython-novaos.patch` so they are
+backed up with this repository:
+
+```bash
+git -C programs/rustpython apply ../../patches/rustpython-novaos.patch
+```

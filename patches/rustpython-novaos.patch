@@ -1,0 +1,643 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 56d8f6c..036a7b7 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -126,6 +126,15 @@ version = "1.0.14"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
+ 
++[[package]]
++name = "anstyle-lossy"
++version = "1.1.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d53560f95230b738592d053430b6e0a74f5a7d335097971d18416fe5b908b370"
++dependencies = [
++ "anstyle",
++]
++
+ [[package]]
+ name = "anstyle-parse"
+ version = "1.0.0"
+@@ -144,6 +153,19 @@ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+ 
++[[package]]
++name = "anstyle-svg"
++version = "1.1.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6e3e8b164e88c171d1456855090e068fc0864844c6d0f550059eacf629d92ef1"
++dependencies = [
++ "anstyle",
++ "anstyle-lossy",
++ "anstyle-parse",
++ "html-escape",
++ "unicode-width",
++]
++
+ [[package]]
+ name = "anstyle-wincon"
+ version = "3.0.11"
+@@ -372,6 +394,21 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "bit-set"
++version = "0.8.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
++dependencies = [
++ "bit-vec",
++]
++
++[[package]]
++name = "bit-vec"
++version = "0.8.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
++
+ [[package]]
+ name = "bitflags"
+ version = "1.3.2"
+@@ -487,6 +524,12 @@ dependencies = [
+  "libbz2-rs-sys",
+ ]
+ 
++[[package]]
++name = "camino"
++version = "1.2.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
++
+ [[package]]
+ name = "cap-primitives"
+ version = "4.0.3"
+@@ -619,6 +662,7 @@ dependencies = [
+  "get-size2",
+  "itoa",
+  "ryu",
++ "serde_core",
+ ]
+ 
+ [[package]]
+@@ -688,6 +732,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1ddb117e43bbf7dacf0a4190fef4d345b9bad68dfc649cb349e7d17d28428e51"
+ dependencies = [
+  "clap_builder",
++ "clap_derive",
+ ]
+ 
+ [[package]]
+@@ -696,8 +741,22 @@ version = "4.6.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "714a53001bf66416adb0e2ef5ac857140e7dc3a0c48fb28b2f10762fc4b5069f"
+ dependencies = [
++ "anstream",
+  "anstyle",
+  "clap_lex",
++ "strsim",
++]
++
++[[package]]
++name = "clap_derive"
++version = "4.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f2ce8604710f6733aa641a2b3731eaa1e8b3d9973d5e3565da11800813f997a9"
++dependencies = [
++ "heck",
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
+ ]
+ 
+ [[package]]
+@@ -817,6 +876,7 @@ dependencies = [
+  "castaway",
+  "cfg-if",
+  "itoa",
++ "serde",
+  "static_assertions",
+  "zmij",
+ ]
+@@ -1232,6 +1292,18 @@ version = "2.11.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
+ 
++[[package]]
++name = "datatest-stable"
++version = "0.3.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a867d7322eb69cf3a68a5426387a25b45cb3b9c5ee41023ee6cea92e2afadd82"
++dependencies = [
++ "camino",
++ "fancy-regex",
++ "libtest-mimic",
++ "walkdir",
++]
++
+ [[package]]
+ name = "der"
+ version = "0.7.10"
+@@ -1365,6 +1437,12 @@ version = "1.0.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+ 
++[[package]]
++name = "dyn-clone"
++version = "1.0.20"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
++
+ [[package]]
+ name = "ecdsa"
+ version = "0.16.9"
+@@ -1487,6 +1565,34 @@ version = "3.3.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "dea2df4cf52843e0452895c455a1a2cfbb842a1e7329671acf418fdc53ed4c59"
+ 
++[[package]]
++name = "escape8259"
++version = "0.5.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9f1f0d310082fd5de539d4f41601182241147498444a7695c520288a0cdbead6"
++
++[[package]]
++name = "escargot"
++version = "0.5.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "11c3aea32bc97b500c9ca6a72b768a26e558264303d101d3409cf6d57a9ed0cf"
++dependencies = [
++ "log",
++ "serde",
++ "serde_json",
++]
++
++[[package]]
++name = "fancy-regex"
++version = "0.14.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6e24cb5a94bcae1e5408b0effca5cd7172ea3c5755049c5f3af4cd283a165298"
++dependencies = [
++ "bit-set",
++ "regex-automata",
++ "regex-syntax",
++]
++
+ [[package]]
+ name = "fastrand"
+ version = "2.4.1"
+@@ -1851,6 +1957,12 @@ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+ 
++[[package]]
++name = "html-escape"
++version = "0.2.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c9356095b4b41197bba32173600e1582792cda618f65d12f68e2e77d273413c5"
++
+ [[package]]
+ name = "hybrid-array"
+ version = "0.4.13"
+@@ -2050,7 +2162,7 @@ checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
+ dependencies = [
+  "console",
+  "once_cell",
+- "similar",
++ "similar 2.7.0",
+  "tempfile",
+ ]
+ 
+@@ -2412,6 +2524,18 @@ dependencies = [
+  "vcpkg",
+ ]
+ 
++[[package]]
++name = "libtest-mimic"
++version = "0.8.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "14e6ba06f0ade6e504aff834d7c34298e5155c6baca353cc6a4aaff2f9fd7f33"
++dependencies = [
++ "anstream",
++ "anstyle",
++ "clap",
++ "escape8259",
++]
++
+ [[package]]
+ name = "libz-rs-sys"
+ version = "0.6.8"
+@@ -2670,6 +2794,12 @@ dependencies = [
+  "minimal-lexical",
+ ]
+ 
++[[package]]
++name = "normalize-line-endings"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "61807f77802ff30975e01f4f071c8ba10c022052f98b3294119f3e615d13e5be"
++
+ [[package]]
+ name = "num-bigint"
+ version = "0.4.8"
+@@ -2896,6 +3026,16 @@ dependencies = [
+  "indexmap",
+ ]
+ 
++[[package]]
++name = "os_pipe"
++version = "1.2.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
++dependencies = [
++ "libc",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "p256"
+ version = "0.13.2"
+@@ -2933,7 +3073,8 @@ dependencies = [
+ [[package]]
+ name = "parking_lot_core"
+ version = "0.9.12"
+-source = "git+https://github.com/youknowone/parking_lot?branch=rustpython#f4ee53a7b803354a8f0a6de2f28e93fc141240bf"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
+ dependencies = [
+  "cfg-if",
+  "libc",
+@@ -3678,19 +3819,30 @@ dependencies = [
+  "zeroize",
+ ]
+ 
++[[package]]
++name = "ruff_annotate_snippets"
++version = "0.0.22"
++dependencies = [
++ "anstream",
++ "anstyle",
++ "memchr",
++ "ruff_annotate_snippets",
++ "snapbox",
++ "unicode-width",
++]
++
+ [[package]]
+ name = "ruff_unicode_names2"
+ version = "0.0.22"
+-source = "git+https://github.com/RustPython/ruff.git?rev=bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4#bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4"
+ dependencies = [
+  "phf 0.14.0",
++ "rand 0.10.4",
+  "ruff_unicode_names2_generator",
+ ]
+ 
+ [[package]]
+ name = "ruff_unicode_names2_generator"
+ version = "0.0.22"
+-source = "git+https://github.com/RustPython/ruff.git?rev=bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4#bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4"
+ dependencies = [
+  "phf_codegen 0.14.0",
+  "rand 0.10.4",
+@@ -4101,7 +4253,6 @@ dependencies = [
+ [[package]]
+ name = "rustpython-ruff_python_ast"
+ version = "0.17.5"
+-source = "git+https://github.com/RustPython/ruff.git?rev=bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4#bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4"
+ dependencies = [
+  "aho-corasick",
+  "arrayvec",
+@@ -4115,6 +4266,9 @@ dependencies = [
+  "rustpython-ruff_python_trivia",
+  "rustpython-ruff_source_file",
+  "rustpython-ruff_text_size",
++ "schemars",
++ "serde",
++ "serde_json",
+  "thin-vec",
+  "thiserror",
+ ]
+@@ -4122,31 +4276,38 @@ dependencies = [
+ [[package]]
+ name = "rustpython-ruff_python_parser"
+ version = "0.17.5"
+-source = "git+https://github.com/RustPython/ruff.git?rev=bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4#bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4"
+ dependencies = [
++ "anyhow",
+  "bitflags 2.13.2",
+  "bstr",
++ "datatest-stable",
+  "drop_bomb",
+  "get-size2",
+  "hashbrown 0.17.1",
+  "icu_properties",
++ "insta",
++ "itertools 0.15.0",
+  "memchr",
++ "ruff_annotate_snippets",
+  "ruff_unicode_names2",
+  "rustc-hash",
+  "rustpython-ruff_python_ast",
+  "rustpython-ruff_python_trivia",
++ "rustpython-ruff_source_file",
+  "rustpython-ruff_text_size",
++ "serde",
++ "serde_json",
+  "stacker",
+  "static_assertions",
+  "thin-vec",
+  "unicode-ident",
+  "unicode-normalization",
++ "walkdir",
+ ]
+ 
+ [[package]]
+ name = "rustpython-ruff_python_trivia"
+ version = "0.17.5"
+-source = "git+https://github.com/RustPython/ruff.git?rev=bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4#bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4"
+ dependencies = [
+  "itertools 0.15.0",
+  "memchr",
+@@ -4160,18 +4321,22 @@ dependencies = [
+ [[package]]
+ name = "rustpython-ruff_source_file"
+ version = "0.17.5"
+-source = "git+https://github.com/RustPython/ruff.git?rev=bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4#bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4"
+ dependencies = [
++ "get-size2",
+  "memchr",
+  "rustpython-ruff_text_size",
++ "serde",
+ ]
+ 
+ [[package]]
+ name = "rustpython-ruff_text_size"
+ version = "0.17.5"
+-source = "git+https://github.com/RustPython/ruff.git?rev=bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4#bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4"
+ dependencies = [
+  "get-size2",
++ "schemars",
++ "serde",
++ "serde_test",
++ "static_assertions",
+ ]
+ 
+ [[package]]
+@@ -4431,6 +4596,31 @@ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+ 
++[[package]]
++name = "schemars"
++version = "1.2.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
++dependencies = [
++ "dyn-clone",
++ "ref-cast",
++ "schemars_derive",
++ "serde",
++ "serde_json",
++]
++
++[[package]]
++name = "schemars_derive"
++version = "1.2.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "serde_derive_internals",
++ "syn 3.0.9",
++]
++
+ [[package]]
+ name = "scopeguard"
+ version = "1.2.0"
+@@ -4533,6 +4723,17 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "serde_derive_internals"
++version = "0.30.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.9",
++]
++
+ [[package]]
+ name = "serde_json"
+ version = "1.0.150"
+@@ -4555,6 +4756,15 @@ dependencies = [
+  "serde_core",
+ ]
+ 
++[[package]]
++name = "serde_test"
++version = "1.0.177"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7f901ee573cab6b3060453d2d5f0bae4e6d628c23c0a962ff9b5f1d7c8d4f1ed"
++dependencies = [
++ "serde",
++]
++
+ [[package]]
+ name = "sha1"
+ version = "0.11.0"
+@@ -4646,6 +4856,15 @@ version = "2.7.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+ 
++[[package]]
++name = "similar"
++version = "3.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
++dependencies = [
++ "bstr",
++]
++
+ [[package]]
+ name = "siphasher"
+ version = "1.0.4"
+@@ -4664,6 +4883,35 @@ version = "1.15.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
+ 
++[[package]]
++name = "snapbox"
++version = "1.2.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8de56eb4784a2c5c1efede55a0f06fbf481bc12b42b355b9525c15db1e3581a8"
++dependencies = [
++ "anstream",
++ "anstyle",
++ "anstyle-svg",
++ "escargot",
++ "libc",
++ "normalize-line-endings",
++ "os_pipe",
++ "serde_json",
++ "similar 3.2.1",
++ "snapbox-macros",
++ "wait-timeout",
++ "windows-sys 0.61.2",
++]
++
++[[package]]
++name = "snapbox-macros"
++version = "1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ed4a172e483585ebbc7c7f7d1705ca7e3f94f606ed78caa14805673189fd5455"
++dependencies = [
++ "anstream",
++]
++
+ [[package]]
+ name = "socket2"
+ version = "0.6.5"
+@@ -4741,6 +4989,12 @@ dependencies = [
+  "num-traits",
+ ]
+ 
++[[package]]
++name = "strsim"
++version = "0.11.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
++
+ [[package]]
+ name = "strum"
+ version = "0.28.0"
+@@ -4878,6 +5132,9 @@ name = "thin-vec"
+ version = "0.2.21"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
++dependencies = [
++ "serde",
++]
+ 
+ [[package]]
+ name = "thiserror"
+@@ -5150,6 +5407,15 @@ version = "0.9.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+ 
++[[package]]
++name = "wait-timeout"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
++dependencies = [
++ "libc",
++]
++
+ [[package]]
+ name = "walkdir"
+ version = "2.5.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 7337856..c26dffa 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -142,8 +142,6 @@ codegen-units = 1
+ strip = true
+ panic = "abort"
+ 
+-[patch.crates-io]
+-parking_lot_core = { git = "https://github.com/youknowone/parking_lot", branch = "rustpython" }
+ # REDOX START, Uncomment when you want to compile/check with redoxer
+ # REDOX END
+ 
+@@ -172,7 +170,7 @@ members = [
+     ".",
+     "crates/*",
+ ]
+-exclude = ["pymath"]
++exclude = ["pymath", "vendor/ruff"]
+ 
+ [workspace.package]
+ version = "0.6.1"
+@@ -203,10 +201,15 @@ rustpython-doc = { path = "crates/doc", version = "0.6.1" }
+ 
+ # Use the RustPython Ruff fork for RustPython public `_ast` metadata.
+ # Pin the registry versions to the Git revision's release so Cargo packages use the same AST API.
+-ruff_python_parser = { package = "rustpython-ruff_python_parser", version = "=0.17.5", features = ["stacker"], git = "https://github.com/RustPython/ruff.git", rev = "bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4" }
+-ruff_python_ast = { package = "rustpython-ruff_python_ast", version = "=0.17.5", git = "https://github.com/RustPython/ruff.git", rev = "bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4" }
+-ruff_text_size = { package = "rustpython-ruff_text_size", version = "=0.17.5", git = "https://github.com/RustPython/ruff.git", rev = "bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4" }
+-ruff_source_file = { package = "rustpython-ruff_source_file", version = "=0.17.5", git = "https://github.com/RustPython/ruff.git", rev = "bd0bb627bc1eb39d239a1378f97fde8b7c10fbf4" }
++# Vendored sparse checkout at bd0bb627 (the upstream git checkout hits
++# Windows MAX_PATH on unrelated ruff_linter snapshots).
++# `stacker` is intentionally NOT enabled: it grows the stack with mmap/SEH
++# trampolines that NovaOS cannot provide, and `maybe_grow` panics with
++# "Option::unwrap() on a None value" because the stack limit is unknown.
++ruff_python_parser = { package = "rustpython-ruff_python_parser", path = "vendor/ruff/crates/ruff_python_parser" }
++ruff_python_ast = { package = "rustpython-ruff_python_ast", path = "vendor/ruff/crates/ruff_python_ast" }
++ruff_text_size = { package = "rustpython-ruff_text_size", path = "vendor/ruff/crates/ruff_text_size" }
++ruff_source_file = { package = "rustpython-ruff_source_file", path = "vendor/ruff/crates/ruff_source_file" }
+ 
+ der = { version = "0.8", features = ["alloc", "oid", "pem", "zeroize"] }
+ phf = { version = "0.14.0", default-features = false, features = ["macros"]}
+diff --git a/Lib/importlib/_bootstrap.py b/Lib/importlib/_bootstrap.py
+index 82f3c20..85bf972 100644
+--- a/Lib/importlib/_bootstrap.py
++++ b/Lib/importlib/_bootstrap.py
+@@ -38,11 +38,8 @@ def _object_name(obj):
+ 
+ 
+ def _wrap(new, old):
+-    """Simple substitute for functools.update_wrapper."""
+-    for replace in ['__module__', '__name__', '__qualname__', '__doc__']:
+-        if hasattr(old, replace):
+-            setattr(new, replace, getattr(old, replace))
+-    new.__dict__.update(old.__dict__)
++    """NovaOS: skip wrapper metadata copying (recursion workaround)."""
++    return new
+ 
+ 
+ def _new_module(name):
+diff --git a/crates/vm/src/function/doctext.rs b/crates/vm/src/function/doctext.rs
+index 523fe5a..0d18320 100644
+--- a/crates/vm/src/function/doctext.rs
++++ b/crates/vm/src/function/doctext.rs
+@@ -109,13 +109,16 @@ fn db_slice(_offset: u32, _len: u32) -> Option<&'static str> {
+ fn docs() -> &'static str {
+     static TEXT: OnceLock<Box<str>> = OnceLock::new();
+     TEXT.get_or_init(|| {
++        // NovaOS: a guest with a small heap can fail to inflate the embedded
++        // doc blob.  Documentation is cosmetic, so fall back to an empty text
++        // instead of aborting the interpreter before it even starts.
+         let bytes = match xz::decode_all(rustpython_doc::BLOB) {
+             Ok(bytes) => bytes,
+-            Err(_) => panic!("doc blob"),
++            Err(_) => return Box::<str>::default(),
+         };
+         match String::from_utf8(bytes) {
+             Ok(text) => text.into_boxed_str(),
+-            Err(_) => panic!("doc blob"),
++            Err(_) => Box::<str>::default(),
+         }
+     })
+     .as_ref()
+diff --git a/crates/vm/src/vm/mod.rs b/crates/vm/src/vm/mod.rs
+index fbfbde8..7810ea6 100644
+--- a/crates/vm/src/vm/mod.rs
++++ b/crates/vm/src/vm/mod.rs
+@@ -1415,7 +1415,10 @@ impl VirtualMachine {
+             tracing_depth: Cell::new(0),
+             #[cfg(feature = "threading")]
+             thread_factory: None,
+-            recursion_limit: Cell::new(if cfg!(debug_assertions) { 256 } else { 1000 }),
++            // NovaOS: there is no stacker-based stack growth, so keep the Python
++            // recursion limit inside the 2 MiB task stack instead of letting a
++            // deep recursion run off the end of it.
++            recursion_limit: Cell::new(if cfg!(debug_assertions) { 256 } else { 2000 }),
+             signal_rx: None,
+             repr_guards: RefCell::default(),
+             lazy_imports_resolving: RefCell::default(),
