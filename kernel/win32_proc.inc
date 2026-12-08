@@ -1031,7 +1031,16 @@ static void w_InitializeSListHead(void* head)
 
 static void w_RaiseException(u32 code, u32 flags, u32 nargs, const u64* args)
 {
-    (void)code; (void)flags; (void)nargs; (void)args;
+    (void)flags; (void)nargs; (void)args;
+    // There is no SEH unwinder: RtlVirtualUnwind always reports "no entry".
+    // The old stub returned normally, so a Rust panic or C++ throw resumed in
+    // an undefined state and crashed later at a random instruction.  End the
+    // program through the loader's recovery point instead, which keeps the
+    // rest of the machine alive.
+    if (g_exitFn)
+        g_exitFn((int)code);
+    for (;;)
+        thread_yield();
 }
 
 static void w_RtlCaptureContext(void* context)

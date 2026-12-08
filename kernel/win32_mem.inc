@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// Memory: a free-list allocator on top of the kernel's bump heap.  Freed
-// blocks are coalesced and reused, so long-running Rust programs don't
-// exhaust the 64 MiB heap through ordinary allocate/free cycles.
+// Memory: a free-list allocator for the Win32 heap.  Freed blocks are
+// coalesced and reused, so long-running Rust programs don't exhaust the
+// kernel heap through ordinary allocate/free cycles.
 // ---------------------------------------------------------------------------
 struct MemHdr {
     u64 size;
@@ -203,10 +203,19 @@ static int w_VirtualFree(void* addr, usize size, u32 type)
     else memset(addr, 0, size);             // MEM_DECOMMIT
     return 1;
 }
+static bool g_warnedProtect = false;
 static int w_VirtualProtect(void* addr, usize size, u32 prot, u32* old)
 {
     (void)addr; (void)size; (void)prot;
     if (old) *old = 0x04;               // PAGE_READWRITE
+    // Page-granular protection is not implemented (the kernel maps everything
+    // writable and executable).  Keep returning success for compatibility,
+    // but tell the user once so PAGE_NOACCESS/guard pages are not trusted.
+    if (!g_warnedProtect) {
+        g_warnedProtect = true;
+        outs("\n[win32] VirtualProtect is a no-op: page protections, guard "
+             "pages and stack-overflow probing are not enforced.\n");
+    }
     return 1;
 }
 static int w_VirtualLock(void* addr, usize size) { (void)addr; (void)size; return 1; }

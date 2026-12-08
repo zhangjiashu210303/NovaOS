@@ -7,15 +7,13 @@
 // ---------------------------------------------------------------------------
 // NovaOS wireless subsystem.
 //
-// The kernel currently boots in QEMU, which has no emulated Wi-Fi card.  This
-// module therefore does two things:
-//
 //   1. It enumerates PCI for real 802.11 controllers (Intel/Realtek/Atheros)
 //      and reports their identity, so the OS is ready for hardware.
-//   2. It keeps a software association state with a small set of demo access
-//      points.  That makes the shell commands and the taskbar UI fully
-//      functional under QEMU, and gives a real driver the same state model to
-//      hook into later.
+//   2. Scan/associate return "nothing found" until a driver can parse beacons.
+//      Earlier versions injected five fake access points and let Connect set a
+//      boolean, so the UI reported a working radio while no frame was ever
+//      transmitted.  The state model is kept for a future driver, but it no
+//      longer invents results.
 // ---------------------------------------------------------------------------
 
 static const int MAX_WIFI_DEVICES = 8;
@@ -153,7 +151,7 @@ void WifiInit()
         }
     }
     if (!g_deviceCount)
-        serial_printf("WiFi: no wireless PCI controller (QEMU demo mode)\n");
+        serial_printf("WiFi: no wireless PCI controller\n");
     WifiScan();
 }
 
@@ -164,36 +162,17 @@ const WifiDevice* WifiDeviceAt(int i)
 }
 bool WifiHardwarePresent() { return g_deviceCount > 0; }
 
-static void add_network(const char* ssid, int bars, int channel, bool secured)
-{
-    if (g_networkCount >= MAX_NETWORKS)
-        return;
-    WifiNetwork& n = g_networks[g_networkCount++];
-    memset(&n, 0, sizeof(n));
-    strncpy(n.ssid, ssid, sizeof(n.ssid) - 1);
-    n.signal = bars;
-    n.channel = channel;
-    n.secured = secured;
-}
-
 int WifiScan()
 {
     g_networkCount = 0;
-    // The demo access points stand in for a real beacon scan when no Wi-Fi
-    // radio is present.  A hardware driver can replace this list with frames
-    // parsed from probe responses without changing the API.
-    add_network("NovaOS-Guest", 4, 6, false);
-    add_network("HomeNetwork-5G", 3, 44, true);
-    add_network("CoffeeShop", 2, 11, false);
-    add_network("OfficeWiFi", 3, 36, true);
-    add_network("Neighbor_2.4", 1, 1, true);
+    // No scan driver: a PCI controller may be present, but nothing sends probe
+    // requests or parses beacons yet.  Report zero networks rather than a
+    // fabricated list; the UI then honestly shows an empty scan.
     if (g_deviceCount)
-        add_network("ENTERPRISE-AP", 4, 149, true);
-    for (int i = 0; i < g_networkCount; ++i)
-        g_networks[i].connected = g_connected &&
-            strcmp(g_networks[i].ssid, g_connectedSsid) == 0;
-    serial_printf("WiFi: scan found %d networks\n", g_networkCount);
-    return g_networkCount;
+        serial_printf("WiFi: adapter present, scan driver not implemented\n");
+    else
+        serial_printf("WiFi: no wireless adapter, 0 networks\n");
+    return 0;
 }
 
 int WifiNetworkCount() { return g_networkCount; }
@@ -206,7 +185,10 @@ bool WifiConnect(const char* ssid, const char* password)
 {
     if (!ssid || !ssid[0])
         return false;
-    WifiScan();
+    if (!WifiScan()) {
+        serial_printf("WiFi: cannot associate with '%s': no scan results\n", ssid);
+        return false;
+    }
     for (int i = 0; i < g_networkCount; ++i)
         if (strcmp(g_networks[i].ssid, ssid) == 0) {
             if (g_networks[i].secured) {
@@ -261,9 +243,7 @@ void WifiStatusText(char* out, usize cap)
     if (!out || !cap)
         return;
     if (!g_deviceCount)
-        format(out, cap, "QEMU demo, %s", g_connected ? "associated" : "idle");
+        format(out, cap, "no wireless adapter");
     else
-        format(out, cap, "%s, %s%s", g_devices[0].name,
-               g_connected ? "associated" : "idle",
-               g_pskValid ? " (WPA2-PSK)" : "");
+        format(out, cap, "%s detected, driver not implemented", g_devices[0].name);
 }

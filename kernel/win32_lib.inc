@@ -449,12 +449,27 @@ static int w_GetWindowRect(void* hwnd, void* rect) { return w_GetClientRect(hwnd
 static int w_ScreenToClient(void* hwnd, void* pt) { (void)hwnd; (void)pt; return 1; }
 static int w_ClientToScreen(void* hwnd, void* pt) { (void)hwnd; (void)pt; return 1; }
 
+// The Win32 GUI subsystem does not exist: CreateWindowEx hands back a fake
+// handle and GetMessage immediately reports WM_QUIT.  Say so once, instead of
+// letting a GUI program believe it owns a window.
+static bool g_warnedGuiStub = false;
+static void warn_gui_stub()
+{
+    if (g_warnedGuiStub)
+        return;
+    g_warnedGuiStub = true;
+    outs("\n[win32] GUI is not implemented: CreateWindowEx returns a fake "
+         "handle and GetMessage returns 0, so this program will exit at its "
+         "message loop.\n");
+}
+
 static void* w_CreateWindowExA(u32 ex, const char* cls, const char* title,
                                u32 style, int x, int y, int w, int h,
                                void* parent, void* menu, void* inst, void* param)
 {
     (void)ex; (void)cls; (void)title; (void)style; (void)x; (void)y;
     (void)w; (void)h; (void)parent; (void)menu; (void)inst; (void)param;
+    warn_gui_stub();
     return fake_obj(0x200);
 }
 static void* w_CreateWindowExW(u32 ex, const u16* cls, const u16* title,
@@ -463,6 +478,7 @@ static void* w_CreateWindowExW(u32 ex, const u16* cls, const u16* title,
 {
     (void)ex; (void)cls; (void)title; (void)style; (void)x; (void)y;
     (void)w; (void)h; (void)parent; (void)menu; (void)inst; (void)param;
+    warn_gui_stub();
     return fake_obj(0x200);
 }
 static int w_RegisterClassA(const void* cls) { (void)cls; return 1; }
