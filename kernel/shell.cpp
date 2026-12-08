@@ -29,6 +29,7 @@
 #include "d2d1.h"
 #include "glass.h"
 #include "ui.h"
+#include "design.h"
 #include "html.h"
 #include "browser_page.h"
 #include "net.h"
@@ -40,6 +41,7 @@ static int g_lineCount = 0;
 static char g_input[128];
 static int g_inputLen = 0;
 static u64 g_lastDraw = 0;
+static u64 g_lastMinute = ~0ULL;    // tray clock resolution: one repaint/minute
 static u64 g_commandCount = 0;
 static int g_browserScroll = 0;
 static HtmlBlock g_htmlBlocks[64];
@@ -165,10 +167,14 @@ static void cmd_help()
 static void cmd_gpu()
 {
     ShellPrint("Driver    : %s\n", GpuDriverName());
-    ShellPrint("Mode      : native %ux%u, UI %ux%u\n",
-               GpuNativeWidth(), GpuNativeHeight(), GpuWidth(), GpuHeight());
+    ShellPrint("Mode      : native %ux%u, UI %ux%u, pitch %u B/row\n",
+               GpuNativeWidth(), GpuNativeHeight(), GpuWidth(), GpuHeight(),
+               GpuPitch());
     ShellPrint("Framebuffer: %p\n", (void*)(usize)GpuFbPhys());
-    ShellPrint("Config    : GPU.CFG on NTFS or boot ESP (native PCI driver)\n");
+    ShellPrint("Backends  : firmware GOP/LFB (universal 2D), Bochs stdvga, virtio-gpu 2D\n");
+    ShellPrint("VirtIO    : %s\n", VirtioGpuReady() ? "active" : "idle");
+    ShellPrint("Config    : GPU.CFG on NTFS or boot ESP; driver=auto|gop|stdvga|virtio|lfb\n");
+    ShellPrint("Limit     : no 3D acceleration, no per-vendor kernel mode-setting\n");
 }
 
 static void cmd_sysinfo()
@@ -409,10 +415,10 @@ static void run_command(const char* line)
                            (u32)d->classCode);
                 ShellPrint("    MMIO=%p IRQ=%u %s\n",
                            (void*)(usize)d->mmioBase, (u32)d->irqLine,
-                           d->enabled ? "ENABLED" : "DISABLED");
+                           d->enabled ? "On" : "Off");
             }
             if (!nd)
-                ShellPrint("  none (QEMU demo mode; no wireless PCI card)\n");
+                ShellPrint("  none (no wireless PCI card)\n");
         } else if (strcmp(arg, "list") == 0) {
             int n = WifiNetworkCount();
             ShellPrint("Wi-Fi: %d networks\n", n);
@@ -754,12 +760,12 @@ void ShellInit()
     g_lastDraw = 0;
     g_commandCount = 0;
     // Install the default dark glass palette; Settings can swap to light.
-    uiUseDarkPalette(GpuColor(60, 150, 235));
+    uiUseDarkPalette(design::accent());
     RamFsInit();
     // Seed a couple of starter documents so the file manager has writable
     // content to open on first boot.
     RamFsWriteText("README.TXT",
-        "Welcome to NovaOS!\n"
+        "NovaOS 64-bit\n"
         "This file lives on the writable RAM drive.\n"
         "Open it with Notepad from the file manager.\n");
     WmInit((int)GpuWidth(), (int)GpuHeight());
@@ -796,7 +802,7 @@ static void layout_init()
     GpuSetSmallFont(true);
     g_fontH = GpuTextHeight(1);
     g_fontW = GpuTextWidth("M", 1);
-    g_pad = g_compact ? 10 : 20;
+    g_pad = g_compact ? design::S2 : design::S5;
     g_lineH = g_fontH + 4;
 }
 
@@ -814,90 +820,252 @@ static void draw_terminal(int x, int y, int w, int h)
     int first = g_lineCount > visible ? g_lineCount - visible : 0;
     for (int i = first; i < g_lineCount; ++i) {
         GpuDrawText(g_lines[i], textX, textY + (i - first) * g_lineH,
-                    GpuColor(210, 232, 246));
+                    design::text());
     }
     int promptY = y + h - inputH - g_pad / 2;
     if (promptY < textY) promptY = textY;
     GpuFillRoundRectAlpha(textX - 8, promptY - 4, w - 2 * g_pad, inputH,
-                          g_compact ? 8 : 12, GpuColor(10, 26, 38), 200);
-    GpuDrawText("nova>", textX, promptY, GpuColor(100, 240, 190));
+                          design::S2, design::ink1(), 200);
+    GpuDrawText("nova>", textX, promptY, design::textDim());
     char input[132];
     usize n = 0;
     for (int i = 0; i < g_inputLen && n < 120; ++i)
         input[n++] = g_input[i];
     input[n] = 0;
     int promptW = GpuTextWidth("nova>") + g_fontW;
-    GpuDrawText(input, textX + promptW, promptY, GpuColor(255, 255, 255));
+    GpuDrawText(input, textX + promptW, promptY, design::text());
     if ((TimerTicks() / 25) & 1)
         GpuFillRect(textX + promptW + (int)n * g_fontW, promptY + 2,
-                    g_compact ? 7 : 12, g_fontH - 4, GpuColor(110, 235, 190));
+                    design::S2, g_fontH - 4, design::accent());
     GpuResetClip();
+}
+
+// ---------------------------------------------------------------------------
+// Widget grid: compact rounded cards, one metric per card.  The visual
+// language is a dense widget board — a quiet card surface, a small label, one
+// large value, and a tiny bar or sparkline where a trend is meaningful.
+// Colours live inside the cards (content); the chrome stays neutral.
+// ---------------------------------------------------------------------------
+static u32 g_memHistory[24];
+static u32 g_taskHistory[24];
+static u64 g_widgetTick = ~0ULL;
+static int g_widgetHistoryAt = 0;
+
+static void widget_card(int x, int y, int w, int h, const char* label, u32 dot)
+{
+    GpuFillRoundRect(x, y, w, h, design::S3, design::ink2());
+    GpuDrawRoundRectAlpha(x, y, w, h, design::S3, design::hairline(), 24, 1);
+    if (dot)
+        GpuFillCircle(x + w - design::S4, y + design::S4, 3, dot);
+    GpuDrawText(label, x + design::S3, y + design::S2, design::textMuted());
+}
+
+static void widget_value(int x, int y, const char* value, int scale = 1,
+                         int maxW = 0)
+{
+    // Values start below the small label.  Long subsystem strings are clipped
+    // to the card so neighbouring cards never get painted over.
+    char clipped[128];
+    usize n = 0;
+    const int limit = maxW > 0 ? maxW - design::S4 : 0;
+    while (value[n] && n < sizeof(clipped) - 4) {
+        clipped[n] = value[n];
+        if (limit) {
+            clipped[n + 1] = 0;
+            if (GpuTextWidth(clipped, scale) > limit) {
+                if (n > 3) {
+                    clipped[n - 2] = '.';
+                    clipped[n - 1] = '.';
+                    clipped[n] = '.';
+                    clipped[n + 1] = 0;
+                } else {
+                    clipped[n] = 0;
+                }
+                break;
+            }
+        }
+        ++n;
+    }
+    clipped[n < sizeof(clipped) - 1 ? n : sizeof(clipped) - 1] = 0;
+    GpuDrawText(clipped, x + design::S3, y + design::S3 + design::S3,
+                design::text(), scale);
+}
+
+static void widget_bar(int x, int y, int w, int pct, u32 color)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    GpuFillRoundRect(x + design::S3, y, w - design::S4, design::S1,
+                     design::S1 / 2, design::ink4());
+    if (pct)
+        GpuFillRoundRect(x + design::S3, y,
+                         (w - design::S4) * pct / 100, design::S1,
+                         design::S1 / 2, color);
+}
+
+static void widget_spark(int x, int y, int w, int h, const u32* values, int n,
+                         u32 color)
+{
+    if (n < 2) return;
+    int px = x + design::S3;
+    int pw = w - design::S4;
+    int lastY = 0;
+    for (int i = 0; i < n; ++i) {
+        int v = (int)values[i] > 100 ? 100 : (int)values[i];
+        int yy = y + h - design::S2 - (h - design::S4) * v / 100;
+        int xx = px + pw * i / (n - 1);
+        if (i) GpuDrawLine(px + pw * (i - 1) / (n - 1), lastY, xx, yy, color);
+        lastY = yy;
+    }
 }
 
 static void draw_system_panel(int x, int y, int w, int h)
 {
     char cpu[96];
     cpu_brand(cpu);
-    int yy = y + g_pad;
-    int rowH = g_fontH + (g_compact ? 8 : 14);
-    int labelW = g_compact ? 92 : 150;
     GpuSetClip(x + 2, y + 2, w - 4, h - 4);
-    const char* labels[7] = { "CPU", "MEMORY", "DISPLAY", "AUDIO", "STORAGE", "FILESYSTEM", "SCHEDULER" };
-    char values[7][256];
-    format(values[0], sizeof(values[0]), "%s", cpu);
-    format(values[1], sizeof(values[1]), "%u MB RAM, %u/%u KB heap used",
-           SystemMemoryMb(), (u32)(HeapUsed() / 1024), (u32)(HeapCapacity() / 1024));
-    format(values[2], sizeof(values[2]), "%ux%u (%ux%u UI)", GpuNativeWidth(),
-           GpuNativeHeight(), GpuWidth(), GpuHeight());
-    format(values[3], sizeof(values[3]), "%s", AudioReady() ? AudioDeviceName() : "none");
-    format(values[4], sizeof(values[4]), "%s", AtaDriveModel());
-    format(values[5], sizeof(values[5]), "%s", FsSource());
-    format(values[6], sizeof(values[6]), "%d tasks, %llu ticks", TaskCount(),
-           (unsigned long long)TimerTicks());
-    for (int i = 0; i < 7 && yy + rowH < y + h; ++i) {
-        GpuFillRoundRect(x + g_pad, yy - 4, labelW, g_fontH + (g_compact ? 6 : 10),
-                         g_compact ? 5 : 8, GpuColor(18, 52, 76));
-        GpuDrawText(labels[i], x + g_pad + (g_compact ? 6 : 10), yy,
-                    GpuColor(120, 225, 255));
-        GpuDrawText(values[i], x + g_pad + labelW + (g_compact ? 10 : 14), yy,
-                    GpuColor(220, 238, 250));
-        yy += rowH;
+
+    u64 tick = TimerTicks();
+    if (tick - g_widgetTick >= 100 || g_widgetHistoryAt == 0) {
+        g_widgetTick = tick;
+        for (int i = 23; i > 0; --i) {
+            g_memHistory[i] = g_memHistory[i - 1];
+            g_taskHistory[i] = g_taskHistory[i - 1];
+        }
+        g_memHistory[0] = (u32)(HeapUsed() * 100 / HeapCapacity());
+        g_taskHistory[0] = (u32)(TaskCount() * 8);
+        ++g_widgetHistoryAt;
     }
-    yy += g_compact ? 6 : 12;
-    GpuDrawText("RUNNING TASKS", x + g_pad, yy, GpuColor(120, 240, 190));
-    yy += rowH;
-    char tasks[1024];
-    SchedulerDump(tasks, sizeof(tasks));
-    const char* p = tasks;
-    while (*p && yy < y + h - g_fontH) {
-        const char* e = p;
-        while (*e && *e != '\n') ++e;
-        usize len = (usize)(e - p);
-        char line[256];
-        if (len >= sizeof(line)) len = sizeof(line) - 1;
-        memcpy(line, p, len);
-        line[len] = 0;
-        GpuFillCircle(x + g_pad + 8, yy + g_fontH / 2, g_compact ? 3 : 5,
-                      GpuColor(90, 220, 160));
-        GpuDrawText(line, x + g_pad + (g_compact ? 20 : 26), yy,
-                    GpuColor(195, 220, 240));
-        yy += g_compact ? 22 : 30;
-        p = *e ? e + 1 : e;
+
+    const int pad = design::S4;
+    const int gap = design::S3;
+    int cols = w >= 880 ? 4 : (w >= 560 ? 3 : 2);
+    int wantRows = (h - pad * 2 + gap) / (design::S8 + gap + design::S4);
+    if (wantRows < 3) wantRows = 3;
+    if (wantRows > 8) wantRows = 8;
+    int ch = (h - pad * 2 - gap * (wantRows - 1)) / wantRows;
+    if (ch < 64) ch = 64;
+    int cw = (w - pad * 2 - gap * (cols - 1)) / cols;
+    int maxCards = cols * wantRows;
+    int placed = 0;
+    int col = 0;
+    int yy = y + pad;
+    int n = g_widgetHistoryAt < 24 ? g_widgetHistoryAt : 24;
+    char buf[256];
+
+    auto put = [&](const char* label, const char* value, u32 dot,
+                   const u32* spark, u32 sparkColor) {
+        if (placed >= maxCards) return;
+        int cx = x + pad + col * (cw + gap);
+        widget_card(cx, yy, cw, ch, label, dot);
+        widget_value(cx, yy, value, 1, cw);
+        if (spark)
+            widget_spark(cx, yy + ch - design::S6, cw, design::S5,
+                         spark, n, sparkColor);
+        if (++col >= cols) { col = 0; yy += ch + gap; }
+        ++placed;
+    };
+
+    // Clock: larger value, date underneath.
+    {
+        if (placed >= maxCards) goto done;
+        int cx = x + pad + col * (cw + gap);
+        widget_card(cx, yy, cw, ch, "Local time", design::accent());
+        SystemTime now;
+        SystemClockNow(&now);
+        format(buf, sizeof(buf), "%02u:%02u:%02u", (u32)now.hour,
+               (u32)now.minute, (u32)now.second);
+        widget_value(cx, yy, buf, 1, cw);
+        format(buf, sizeof(buf), "%04u/%02u/%02u", (u32)now.year,
+               (u32)now.month, (u32)now.day);
+        GpuDrawText(buf, cx + design::S3, yy + ch - g_fontH - design::S2,
+                    design::textDim());
+        if (++col >= cols) { col = 0; yy += ch + gap; }
+        ++placed;
     }
+
+    format(buf, sizeof(buf), "%u/%u MB", (u32)(HeapUsed() / 1024),
+           (u32)(HeapCapacity() / 1024));
+    put("Memory", buf, design::accent(), g_memHistory, design::accent());
+    format(buf, sizeof(buf), "%d tasks", TaskCount());
+    put("CPU", buf, design::good(), g_taskHistory, design::good());
+    format(buf, sizeof(buf), "%ux%u", GpuNativeWidth(), GpuNativeHeight());
+    put("Display", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%s", AudioReady() ? AudioDeviceName() : "none");
+    put("Audio", buf, AudioReady() ? design::good() : design::textMuted(), nullptr, 0);
+    format(buf, sizeof(buf), "%s", AtaDriveModel());
+    put("Storage", buf[0] ? buf : "not detected", 0, nullptr, 0);
+    format(buf, sizeof(buf), "%s", FsSource());
+    put("File system", buf, 0, nullptr, 0);
+    WifiStatusText(buf, sizeof(buf));
+    put("Network", buf, WifiIsConnected() ? design::good() : design::textMuted(),
+        nullptr, 0);
+    format(buf, sizeof(buf), "%llu s", (unsigned long long)(tick / 100));
+    put("Uptime", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%s", GpuDriverName());
+    put("GPU driver", buf, design::accent(), nullptr, 0);
+    format(buf, sizeof(buf), "%ux%u UI", GpuWidth(), GpuHeight());
+    put("UI surface", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%u MB RAM", SystemMemoryMb());
+    put("Physical RAM", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%llu ticks", (unsigned long long)tick);
+    put("Scheduler", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "ring 0 / long mode");
+    put("Privilege", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%s", cpu);
+    put("Processor", buf, 0, nullptr, 0);
+
+    // Second screen of cards: firmware, drivers and live subsystem state.
+    NetStatus(buf, sizeof(buf));
+    put("Ethernet", buf[0] ? buf : "not detected", 0, nullptr, 0);
+    DrvInfo(buf, sizeof(buf));
+    put("Drivers", buf, 0, nullptr, 0);
+    VirtioSummary(buf, sizeof(buf));
+    put("VirtIO", buf, VirtioGpuReady() ? design::good() : design::textMuted(),
+        nullptr, 0);
+    format(buf, sizeof(buf), "%u MiB", (u32)(HeapUsed() / 1048576));
+    put("Heap used", buf, design::accent(), nullptr, 0);
+    format(buf, sizeof(buf), "%u MiB", (u32)(HeapCapacity() / 1048576));
+    put("Heap limit", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "0x%p", (void*)(usize)GpuFbPhys());
+    put("Framebuffer", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%u B/row", GpuPitch());
+    put("Scanline pitch", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%d GOP modes", GopModeCount());
+    put("Firmware modes", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "mode %d", GopModeChosen());
+    put("Mode selected", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%s", FsReady() ? "ready" : "offline");
+    put("File system", buf, FsReady() ? design::good() : design::bad(), nullptr, 0);
+    put("RAM disk", RamFsReady() ? "ready" : "offline",
+        RamFsReady() ? design::good() : design::bad(), nullptr, 0);
+    format(buf, sizeof(buf), "%d lines", g_lineCount);
+    put("Shell history", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%d windows", WmCount());
+    put("Window manager", buf, 0, nullptr, 0);
+    format(buf, sizeof(buf), "%d animations", uiAnyAnimating() ? 1 : 0);
+    put("Animations", buf, 0, nullptr, 0);
+    put("Night light", SettingsNightLight() ? "on" : "off",
+        SettingsNightLight() ? design::warn() : 0, nullptr, 0);
+    format(buf, sizeof(buf), "%llu cmds", (unsigned long long)g_commandCount);
+    put("Commands", buf, 0, nullptr, 0);
+    put("Power state", "no battery data", 0, nullptr, 0);
+
+done:
     GpuResetClip();
 }
 
 static void draw_browser(int x, int y, int w, int h)
 {
-    int barH = g_fontH + (g_compact ? 10 : 14);
+    int barH = g_fontH + (g_compact ? design::S2 : design::S4);
     GpuSetClip(x + 2, y + 2, w - 4, h - 4);
     GpuFillRoundRect(x + g_pad, y + g_pad, w - 2 * g_pad, barH,
-                     g_compact ? 5 : 8, GpuColor(8, 30, 46));
-    GpuDrawText("nova://home", x + g_pad + (g_compact ? 8 : 12),
-                y + g_pad + (barH - g_fontH) / 2, GpuColor(120, 235, 210));
+                     design::S2, design::ink2());
+    GpuDrawText("nova://home", x + g_pad + design::S2,
+                y + g_pad + (barH - g_fontH) / 2, design::text());
     int tagW = GpuTextWidth("HTML/CSS");
-    GpuDrawText("HTML/CSS", x + w - g_pad - tagW - (g_compact ? 8 : 12),
-                y + g_pad + (barH - g_fontH) / 2, GpuColor(150, 180, 205));
+    GpuDrawText("HTML/CSS", x + w - g_pad - tagW - design::S2,
+                y + g_pad + (barH - g_fontH) / 2, design::textMuted());
     y += g_pad + barH + 6;
     h -= g_pad * 2 + barH + 6;
     int totalLines = HtmlLineCount(g_htmlBlocks, g_htmlCount, w - 2 * g_pad);
@@ -916,7 +1084,7 @@ static void draw_browser(int x, int y, int w, int h)
 static int wifi_rows(int w, int h)
 {
     (void)w;
-    int row = g_compact ? 26 : 38;
+    int row = g_compact ? 28 : 40;
     int rows = (h - 2 * g_pad - (g_compact ? 80 : 110)) / row;
     return rows > WifiNetworkCount() ? WifiNetworkCount() : rows;
 }
@@ -926,31 +1094,29 @@ static void draw_wifi(int x, int y, int w, int h, int mx, int my)
     GpuSetClip(x + 2, y + 2, w - 4, h - 4);
     char status[256];
     WifiStatusText(status, sizeof(status));
-    GpuDrawText(status, x + g_pad, y + g_pad,
-                GpuColor(190, 225, 250));
+    GpuDrawText(status, x + g_pad, y + g_pad, design::text());
     char line[256];
     if (WifiHardwarePresent()) {
         const WifiDevice* dev = WifiDeviceAt(0);
-        format(line, sizeof(line), "ADAPTER: %s [%04x:%04x]", dev->name,
+        format(line, sizeof(line), "Adapter: %s [%04x:%04x]", dev->name,
                (u32)dev->vendor, (u32)dev->device);
     } else {
-        format(line, sizeof(line), "ADAPTER: QEMU demo (no wireless card)");
+        format(line, sizeof(line), "Adapter: none");
     }
-    GpuDrawText(line, x + g_pad, y + g_pad + g_lineH,
-                GpuColor(150, 180, 205));
+    GpuDrawText(line, x + g_pad, y + g_pad + g_lineH, design::textDim());
     char assoc[128];
     if (WifiIsConnected())
-        format(assoc, sizeof(assoc), "CONNECTED: %s (%d/4)",
+        format(assoc, sizeof(assoc), "Connected: %s (%d/4)",
                WifiCurrentSsid(), WifiSignalBars());
     else
-        format(assoc, sizeof(assoc), "NOT CONNECTED");
+        format(assoc, sizeof(assoc), "Not connected");
     GpuDrawText(assoc, x + g_pad, y + g_pad + g_lineH * 2,
-                WifiIsConnected() ? GpuColor(120, 235, 180) : GpuColor(200, 160, 120));
-    GpuFillRect(x + g_pad, y + g_pad + g_lineH * 3 - 4, w - 2 * g_pad, 1,
-                GpuColor(50, 80, 100));
+                WifiIsConnected() ? design::good() : design::textMuted());
+    GpuFillRect(x + g_pad, y + g_pad + g_lineH * 3 - design::S1, w - 2 * g_pad, 1,
+                design::ink3());
 
-    int rowH = g_compact ? 26 : 38;
-    int y0 = y + g_pad + g_lineH * 3 + 6;
+    int rowH = g_compact ? 28 : 40;
+    int y0 = y + g_pad + g_lineH * 3 + design::S2;
     int rows = wifi_rows(w, h);
     for (int i = 0; i < rows; ++i) {
         const WifiNetwork* net = WifiNetworkAt(i);
@@ -959,30 +1125,39 @@ static void draw_wifi(int x, int y, int w, int h, int mx, int my)
         bool hover = mx >= x + g_pad - 6 && mx < x + w - g_pad + 6 &&
                      my >= ry - 4 && my < ry + rowH - 6;
         if (net->connected)
-            GpuFillRoundRect(x + g_pad - 8, ry - 4, w - 2 * g_pad + 16,
-                             rowH - 2, 6, GpuColor(20, 64, 52));
+            GpuFillRoundRect(x + g_pad - 8, ry - design::S1, w - 2 * g_pad + design::S4,
+                             rowH - design::S1, design::S2, design::ink2());
         else if (hover)
-            GpuFillRoundRect(x + g_pad - 8, ry - 4, w - 2 * g_pad + 16,
-                             rowH - 2, 6, GpuColor(36, 54, 70));
+            GpuFillRoundRect(x + g_pad - 8, ry - design::S1, w - 2 * g_pad + design::S4,
+                             rowH - design::S1, design::S2, design::ink3());
 
         // Signal arcs.
         int sx = x + g_pad, sy = ry + (rowH - g_fontH) / 2 + g_fontH - 4;
         for (int b = 0; b < 4; ++b) {
-            u32 col = b < net->signal ? GpuColor(120, 225, 180) : GpuColor(60, 75, 85);
+            u32 col = b < net->signal ? design::accent() : design::ink3();
             int rr = 2 + b * 3;
             GpuDrawRect(sx - rr, sy - rr, rr * 2, rr, col, 1);
         }
         char label[80];
         format(label, sizeof(label), "%c %s", net->connected ? '*' : ' ', net->ssid);
-        GpuDrawText(label, sx + 20, ry, GpuColor(222, 235, 245));
+        GpuDrawText(label, sx + design::S5, ry, design::text());
         char detail[32];
         format(detail, sizeof(detail), "%s ch%d", net->secured ? "WPA" : "OPEN",
                net->channel);
         int dw = GpuTextWidth(detail);
-        GpuDrawText(detail, x + w - g_pad - dw, ry, GpuColor(150, 180, 205));
+        GpuDrawText(detail, x + w - g_pad - dw, ry, design::textDim());
     }
-    GpuDrawText("Click a network to connect", x + g_pad,
-                y + h - g_fontH - g_pad / 2, GpuColor(140, 170, 195));
+    if (rows == 0) {
+        GpuDrawText(WifiHardwarePresent()
+                        ? "Adapter found - scan driver not implemented"
+                        : "No wireless adapter installed",
+                    x + g_pad, y0, design::textDim());
+        GpuDrawText("Wi-Fi is unavailable on this system", x + g_pad,
+                    y + h - g_fontH - g_pad / 2, design::textMuted());
+    } else {
+        GpuDrawText("Click a network to connect", x + g_pad,
+                    y + h - g_fontH - g_pad / 2, design::textMuted());
+    }
     GpuResetClip();
 }
 
@@ -1041,14 +1216,15 @@ static void paint_content(int kind, int x, int y, int w, int h, int mx, int my)
         float yaw = (float)((TimerTicks() / 3) & 63) * 0.09817f;
         float pitch = 0.45f + (float)((TimerTicks() / 7) & 31) * 0.0196f;
         Gfx3dRender(x + 2, y + 2, w - 4, h - 4, yaw, pitch);
-        int boxH = g_fontH + (g_compact ? 8 : 12);
+        int boxH = g_fontH + (g_compact ? design::S2 : design::S3);
         GpuFillRoundRect(x + g_pad, y + h - boxH - g_pad, w - 2 * g_pad, boxH,
-                         g_compact ? 5 : 8, GpuColor(8, 26, 42));
+                         design::S2, design::ink1());
         char fps[128];
-        format(fps, sizeof(fps), "FRAMES %u   Z-BUFFER ON   %ux%u",
+        format(fps, sizeof(fps), "Frames: %u   Z-buffer: on   %ux%u",
                Gfx3dFrames(), (u32)(w - 4), (u32)(h - 4));
-        GpuDrawText(fps, x + g_pad + 8, y + h - boxH - g_pad + (boxH - g_fontH) / 2,
-                    GpuColor(140, 230, 255));
+        GpuDrawText(fps, x + g_pad + design::S2,
+                    y + h - boxH - g_pad + (boxH - g_fontH) / 2,
+                    design::textDim());
     }
 }
 
@@ -1086,19 +1262,19 @@ static int taskbar_buttons(TaskButton* buttons)
 {
     int barH = WmTaskbarHeight();
     // Lume proportions: tiles nearly fill the pill, gaps are tight.
-    int tile = g_compact ? 38 : 50;
-    int gap  = g_compact ? 4  : 6;
-    int sep  = g_compact ? 13 : 17;
-    int padX = g_compact ? 9  : 12;
-    int padY = g_compact ? 6  : 9;
+    int tile = g_compact ? 40 : 48;
+    int gap  = g_compact ? design::S1 : design::S2;
+    int sep  = g_compact ? design::S3 : design::S4;
+    int padX = g_compact ? design::S2 : design::S3;
+    int padY = design::S2;
     int pillH = tile + padY * 2;
     int pillY = g_lh - barH + (barH - pillH) / 2;
 
     // kind codes: 100 = search, 101 = power, 200 = start menu
     static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_SETTINGS,
                                  WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_3D, 101 };
-    static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "SETTINGS",
-                                  "WEB", "WIFI", "SYSTEM", "3D", "PWR" };
+    static const char* tips[] = { "Start", "Search", "Terminal", "Files", "Settings",
+                                  "Web", "Wi-Fi", "System", "3D", "Power" };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
 
     int inner = 0;
@@ -1190,15 +1366,15 @@ static void draw_taskbar(int mx, int my)
     GpuBlurRect(pillX, pillY, pillW, pillH, pillR);
     GpuFillRoundRectAlpha(pillX, pillY, pillW, pillH, pillR, t.window, 98);
     GpuDrawRoundRectAlpha(pillX, pillY, pillW, pillH, pillR,
-                          t.hairlineBright, 78, 1);
-    GpuTopHighlight(pillX, pillY, pillW, pillR, GpuColor(255, 255, 255), 62);
+                          design::hairline(), 40, 1);
+    GpuTopHighlight(pillX, pillY, pillW, pillR, design::hairline(), 24);
 
     // Group separators (1px bright hairline, vertically inset).
     for (int i = 1; i < nb; ++i) {
         if (dock_group(i) == dock_group(i - 1)) continue;
         int sx = (buttons[i - 1].x + buttons[i - 1].w + buttons[i].x) / 2;
-        int sh = pillH - 22;
-        GpuFillRectAlpha(sx, pillY + 11, 1, sh, GpuColor(255, 255, 255), 54);
+        int sh = pillH - design::S6;
+        GpuFillRectAlpha(sx, pillY + design::S3, 1, sh, design::hairline(), 32);
     }
 
     for (int i = 0; i < nb; ++i) {
@@ -1214,9 +1390,9 @@ static void draw_taskbar(int mx, int my)
         // Dark glass chip — the artwork on top carries the colour.
         u32 chip = hover ? t.surfaceHover : t.surface;
         GpuFillRoundRectAlpha(tx, ty, ts, ts, rr, chip, hover ? 230 : 152);
-        GpuTopHighlight(tx, ty, ts, rr, GpuColor(255, 255, 255), hover ? 92 : 44);
-        GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, GpuColor(255, 255, 255),
-                              hover ? 112 : 50, 1);
+        GpuTopHighlight(tx, ty, ts, rr, design::hairline(), hover ? 48 : 24);
+        GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, design::hairline(),
+                              hover ? 64 : 32, 1);
 
         int isz = ts * 78 / 100;
         task_icon(b.kind, tx + (ts - isz) / 2, ty + (ts - isz) / 2, isz);
@@ -1224,25 +1400,25 @@ static void draw_taskbar(int mx, int my)
         // Soft mirrored sheen under the chip (fake reflection, 4 rows).
         for (int k = 0; k < 4; ++k)
             GpuFillRectAlpha(tx + 3 + k, ty + ts + k, ts - 6 - k * 2, 1,
-                             GpuColor(186, 206, 232), (u8)(24 - k * 6));
+                             design::hairline(), (u8)(12 - k * 3));
 
         // Running indicator: tiny dot below the pill, like Lume.
         if (active)
-            GpuFillCircle(b.x + b.w / 2, pillY + pillH + 4, 2,
-                          GpuColor(255, 255, 255));
+            GpuFillCircle(b.x + b.w / 2, pillY + pillH + design::S1, 2,
+                          design::accent());
 
         // Hover label floating above the dock.
         if (hk > 0.15f) {
             const char* lbl = k_btnLabels[i];
             int tw = GpuTextWidth(lbl);
-            int tipW = tw + 18, tipH = GpuTextHeight() + 8;
+            int tipW = tw + design::S4, tipH = GpuTextHeight() + design::S2;
             int tipX = b.x + b.w / 2 - tipW / 2;
-            int tipY = pillY - tipH - 7;
+            int tipY = pillY - tipH - design::S2;
             GpuFillRoundRectAlpha(tipX, tipY, tipW, tipH, tipH / 2, t.surface,
                                   (u8)((int)(hk * 240)));
             GpuDrawRoundRectAlpha(tipX, tipY, tipW, tipH, tipH / 2,
                                   t.hairlineBright, (u8)((int)(hk * 90)), 1);
-            GpuDrawText(lbl, tipX + 9, tipY + 4, t.text);
+            GpuDrawText(lbl, tipX + design::S2, tipY + design::S1, t.text);
         }
     }
 
@@ -1257,9 +1433,9 @@ static void draw_taskbar(int mx, int my)
            (u32)now.month, (u32)now.day);
 
     int icoS   = g_compact ? 16 : 20;
-    int gapIco = g_compact ? 8  : 11;
-    int padT   = g_compact ? 14 : 18;
-    int gapT   = g_compact ? 11 : 15;
+    int gapIco = g_compact ? design::S2 : design::S3;
+    int padT   = g_compact ? design::S4 : design::S5;
+    int gapT   = g_compact ? design::S3 : design::S4;
     int clockW = GpuTextWidth(clock);
     int dateW  = GpuTextWidth(date);
     int infoW  = clockW > dateW ? clockW : dateW;
@@ -1271,8 +1447,8 @@ static void draw_taskbar(int mx, int my)
     GpuBlurRect(trayX, pillY, trayW, pillH, pillR);
     GpuFillRoundRectAlpha(trayX, pillY, trayW, pillH, pillR, t.window, 98);
     GpuDrawRoundRectAlpha(trayX, pillY, trayW, pillH, pillR,
-                          t.hairlineBright, 78, 1);
-    GpuTopHighlight(trayX, pillY, trayW, pillR, GpuColor(255, 255, 255), 62);
+                          design::hairline(), 40, 1);
+    GpuTopHighlight(trayX, pillY, trayW, pillR, design::hairline(), 24);
 
     int cx = trayX + padT;
     int cy = pillY + pillH / 2;
@@ -1294,15 +1470,18 @@ static void draw_taskbar(int mx, int my)
     GpuFillRect(cx + 11, cy + 3, 1, 4, t.textDim);
     cx += icoS + gapIco;
 
-    // Battery: outline, cap and a 70% charge bar.
+    // Battery: outline and cap only.  No ACPI EC/_BST driver exists yet, so the
+    // gauge is drawn empty with a slash instead of inventing a charge level
+    // (the old code painted a fixed 70% on every machine).
     int bw = g_compact ? 18 : 22, bh = g_compact ? 9 : 11;
     GpuDrawRect(cx, cy - bh / 2, bw, bh, t.textDim, 1);
     GpuFillRect(cx + bw, cy - 2, 2, 4, t.textDim);
-    GpuFillRect(cx + 2, cy - bh / 2 + 2, (bw - 4) * 7 / 10, bh - 4, t.text);
+    GpuFillRect(cx + 2, cy - 1, bw - 4, 2, uiAlpha(t.textMuted, 140));
 
     // Hairline divider, then the two-line clock.
     int sepX = trayX + padT + iconsW + gapT;
-    GpuFillRectAlpha(sepX, pillY + 12, 1, pillH - 24, GpuColor(255, 255, 255), 54);
+    GpuFillRectAlpha(sepX, pillY + design::S3, 1, pillH - design::S6,
+                     design::hairline(), 32);
 
     int lineH = GpuTextHeight();
     int textX = sepX + gapT;
@@ -1558,20 +1737,25 @@ void ShellRun()
         g_prevButtons = mb;
 
         // Full repaint only when state actually changes (windows, input,
-        // drag, clock tick or animation).  A steady desktop just blits the
-        // small cursor rectangles, which keeps low-resolution panels fast.
+        // drag, animation) or the tray clock rolls over to a new minute.  The
+        // old `now - g_lastDraw >= 100` forced a full-screen repaint every
+        // second even when nothing changed; the tray shows HH:MM, so a minute
+        // is the finest change that is actually visible.
         u64 now = TimerTicks();
+        u64 minute = now / 6000;            // 100 Hz PIT
+        bool clockDue = (minute != g_lastMinute);
         int front = WmFront();
         bool animated = (front >= 0 && WmAt(front)->kind == WM_3D) ||
                         WmAppsConsumeDirty() ||
                         StartMenuIsOpen() || WmSnapTarget() != 0 ||
                         g_btnAnimating || uiAnyAnimating();
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
-                       g_lastDraw == 0 || animated || (now - g_lastDraw >= 100);
+                       g_lastDraw == 0 || animated || clockDue;
         if (fullDue) {
             draw_desktop();
             GpuPresent();
             g_lastDraw = now;
+            g_lastMinute = minute;
         } else if (moved) {
             int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
             cursor_restore();

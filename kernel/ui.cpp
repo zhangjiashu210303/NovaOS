@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "design.h"
 #include "icons.h"
 #include "format.h"
 
@@ -37,22 +38,22 @@ void uiUseDarkPalette(u32 accent)
     // hairlines, white text.  Fill alphas stay LOW so the wallpaper reads
     // through every glass layer (the whole point of the look).
     UiTheme t;
-    t.window       = GpuColor(18, 19, 24);
-    t.surface      = GpuColor(30, 32, 40);
-    t.surfaceAlt   = GpuColor(42, 45, 55);
-    t.surfaceHover = GpuColor(58, 62, 74);
-    t.sunken       = GpuColor(14, 15, 19);
-    t.hairline     = GpuColor(120, 128, 145);
-    t.hairlineBright = GpuColor(255, 255, 255);
-    t.text         = GpuColor(246, 248, 252);
-    t.textDim      = GpuColor(198, 204, 216);
-    t.textMuted    = GpuColor(148, 155, 170);
-    t.textOnAccent = GpuColor(255, 255, 255);
+    t.window       = design::ink1();
+    t.surface      = design::ink2();
+    t.surfaceAlt   = design::ink3();
+    t.surfaceHover = design::ink4();
+    t.sunken       = design::ink0();
+    t.hairline     = design::ink5();
+    t.hairlineBright = design::hairline();
+    t.text         = design::text();
+    t.textDim      = design::textDim();
+    t.textMuted    = design::textMuted();
+    t.textOnAccent = design::ink0();
     t.accent       = accent;
     t.accentSoft   = uiAlpha(accent, 64);
-    t.ok           = GpuColor(96, 214, 156);
-    t.warn         = GpuColor(244, 192, 98);
-    t.danger       = GpuColor(232, 92, 102);
+    t.ok           = design::good();
+    t.warn         = design::warn();
+    t.danger       = design::bad();
     t.solid        = accent;
     g_theme = t;
 }
@@ -65,17 +66,17 @@ void uiUseLightPalette(u32 accent)
     t.surfaceAlt   = GpuColor(244, 246, 251);
     t.surfaceHover = GpuColor(232, 236, 243);
     t.sunken       = GpuColor(234, 237, 243);
-    t.hairline     = GpuColor(196, 202, 214);
+    t.hairline     = GpuColor(186, 192, 202);
     t.hairlineBright = GpuColor(255, 255, 255);
     t.text         = GpuColor(24, 26, 32);
     t.textDim      = GpuColor(78, 84, 96);
     t.textMuted    = GpuColor(132, 140, 154);
-    t.textOnAccent = GpuColor(255, 255, 255);
+    t.textOnAccent = design::ink0();
     t.accent       = accent;
     t.accentSoft   = uiAlpha(accent, 54);
-    t.ok           = GpuColor(40, 168, 100);
-    t.warn         = GpuColor(200, 142, 36);
-    t.danger       = GpuColor(206, 60, 70);
+    t.ok           = GpuColor(46, 138, 90);
+    t.warn         = GpuColor(168, 130, 50);
+    t.danger       = GpuColor(180, 68, 76);
     t.solid        = accent;
     g_theme = t;
 }
@@ -177,8 +178,8 @@ void uiCard(int x, int y, int w, int h, int radius, int id, bool hot)
     GpuFillRoundRectAlpha(x, y, w, h, radius, fill, 150);
     GpuDrawRoundRectAlpha(x, y, w, h, radius, g_theme.hairlineBright,
                           (u8)(34 + lift / 30), 1);
-    GpuTopHighlight(x, y, w, radius, GpuColor(255, 255, 255),
-                    (u8)(20 + lift / 40));
+    GpuTopHighlight(x, y, w, radius, design::hairline(),
+                    (u8)(12 + lift / 60));
 }
 
 void uiCardTint(int x, int y, int w, int h, int radius, int id, bool hot,
@@ -188,7 +189,7 @@ void uiCardTint(int x, int y, int w, int h, int radius, int id, bool hot,
     GpuFillRoundRectAlpha(x, y, w, h, radius, tint, (u8)(alpha + lift / 20));
     GpuDrawRoundRectAlpha(x, y, w, h, radius, g_theme.hairlineBright,
                           (u8)(34 + lift / 30), 1);
-    GpuTopHighlight(x, y, w, radius, GpuColor(255, 255, 255), 34);
+    GpuTopHighlight(x, y, w, radius, design::hairline(), 18);
 }
 
 static u32 styleFill(UiButtonStyle st, bool enabled, bool hot, bool pressed, float a)
@@ -223,7 +224,7 @@ void uiButton(int x, int y, int w, int h, const char* label, UiButtonStyle style
     } else {
         GpuFillRoundRectAlpha(x, y, w, h, r, fill, alpha);
         if (style == UI_BTN_SOLID || style == UI_BTN_DANGER)
-            GpuTopHighlight(x, y, w, r, GpuColor(255, 255, 255), 40);
+            GpuTopHighlight(x, y, w, r, design::hairline(), 20);
         else
             GpuDrawRoundRectAlpha(x, y, w, h, r, g_theme.hairlineBright, 40, 1);
     }

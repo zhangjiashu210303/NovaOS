@@ -6,7 +6,10 @@
 #include "serial.h"
 #include "format.h"
 
-static const int MAX_TASKS = 12;
+// Task slots are never reclaimed (a Task* can be held by TaskWait), so the
+// table is sized for a long session: 12 slots ran out after a handful of
+// program launches and CreateThread then failed forever.
+static const int MAX_TASKS = 64;
 static const u64 STACK_SIZE = 64 * 1024;
 static Task g_tasks[MAX_TASKS];
 static int g_count = 0;

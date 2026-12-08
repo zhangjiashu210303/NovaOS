@@ -9,6 +9,7 @@
 #include "shell.h"
 #include "glass.h"
 #include "ui.h"
+#include "design.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS Start menu — a centred, rounded panel above the taskbar with a
@@ -142,12 +143,12 @@ void StartMenuDraw(int mx, int my, int barH)
 
     // Deep frosted-glass panel: soft shadow, then a deep translucent fill over
     // the blurred desktop, a low-contrast hairline and a top specular sheen.
-    GpuFillRoundRectAlpha(g_px + 3, g_py + 8, g_pw, g_ph, 28, GpuColor(0, 0, 0), 70);
-    GpuFillRoundRectAlpha(g_px + 1, g_py + 12, g_pw, g_ph, 26, GpuColor(0, 0, 0), 40);
+    GpuFillRoundRectAlpha(g_px + 3, g_py + 8, g_pw, g_ph, 28, design::ink0(), 70);
+    GpuFillRoundRectAlpha(g_px + 1, g_py + 12, g_pw, g_ph, 26, design::ink0(), 40);
     GpuGlassPanel(g_px, g_py, g_pw, g_ph, 24,
-                  GpuColor(20, 22, 28), 176, 44,
-                  GpuColor(190, 206, 228), 84,
-                  GpuColor(255, 255, 255), 60);
+                  design::ink1(), 176, 44,
+                  design::hairline(), 48,
+                  design::hairline(), 24);
 
     int pad = 22;
     int cx = g_px + pad, cw = g_pw - 2 * pad;
@@ -155,23 +156,23 @@ void StartMenuDraw(int mx, int my, int barH)
     // Search box.
     int sy = g_py + 18, sh = fh + 18;
     GpuGlassPanel(cx, sy, cw, sh, sh / 2,
-                  GpuColor(18, 20, 26), 150, 8,
-                  GpuColor(200, 214, 232), 44,
-                  GpuColor(255, 255, 255), 20);
+                  design::ink0(), 150, 8,
+                  design::hairline(), 44,
+                  design::text(), 20);
     IconDraw(ICON_SEARCH, cx + 10, sy + (sh - 16) / 2, 16);
     if (g_query[0]) {
-        GpuDrawText(g_query, cx + 32, sy + (sh - fh) / 2, GpuColor(232, 238, 244));
+        GpuDrawText(g_query, cx + 32, sy + (sh - fh) / 2, design::text());
         GpuFillRect(cx + 32 + GpuTextWidth(g_query) + 1, sy + 5, 1, sh - 10,
-                    GpuColor(160, 200, 230));
+                    design::textDim());
     } else {
         GpuDrawText("搜索应用、文件和设置", cx + 32, sy + (sh - fh) / 2,
-                    GpuColor(140, 146, 156));
+                    design::textMuted());
     }
 
     // Pinned section header.
     int yy = sy + sh + 14;
     GpuDrawText(g_query[0] ? "搜索结果" : "已固定", cx, yy,
-                GpuColor(210, 218, 228));
+                design::text());
     yy += fh + 14;
 
     // App grid: 6 columns on wide screens, 4 on narrow.
@@ -188,9 +189,9 @@ void StartMenuDraw(int mx, int my, int barH)
         bool hover = mx >= ax && mx < ax + cellW && my >= ay && my < ay + cellH;
         if (hover || g_focus == i)
             GpuGlassPanel(ax + 2, ay, cellW - 4, cellH - 4, 8,
-                          GpuColor(90, 132, 178), 120, 6,
-                          GpuColor(210, 230, 250), 60,
-                          GpuColor(255, 255, 255), 40);
+                          design::accent(), 120, 6,
+                          design::hairline(), 60,
+                          design::text(), 40);
         IconDraw(k_pins[i].icon, ax + (cellW - iconSize) / 2, ay + 6, iconSize);
         char label[32];
         fit_label(k_pins[i].label, label, sizeof(label), cellW - 12);
@@ -198,18 +199,18 @@ void StartMenuDraw(int mx, int my, int barH)
         int tx = ax + (cellW - tw) / 2;
         if (tx < ax + 2) tx = ax + 2;
         GpuDrawText(label, tx, ay + 8 + iconSize,
-                    GpuColor(220, 226, 234));
+                    design::text());
         ++shown;
         ++drawn;
     }
     if (drawn == 0)
-        GpuDrawText("没有匹配的应用", cx, yy + 10, GpuColor(150, 156, 166));
+        GpuDrawText("没有匹配的应用", cx, yy + 10, design::textMuted());
 
     // Recommended strip (only when not searching).
     if (!g_query[0]) {
         int ry = g_py + g_ph - 132;
-        GpuFillRectAlpha(cx, ry - 12, cw, 1, GpuColor(255, 255, 255), 40);
-        GpuDrawText("推荐的文件", cx, ry, GpuColor(210, 218, 226));
+        GpuFillRectAlpha(cx, ry - 12, cw, 1, design::text(), 40);
+        GpuDrawText("推荐的文件", cx, ry, design::text());
         ry += fh + 12;
         int recs = BootFsCount() < 3 ? BootFsCount() : 3;
         int recW = cw / 3;
@@ -217,35 +218,35 @@ void StartMenuDraw(int mx, int my, int barH)
             int rx = cx + i * recW;
             bool hover = mx >= rx && mx < rx + recW && my >= ry && my < ry + 40;
             if (hover) GpuGlassPanel(rx, ry, recW - 8, 38, 7,
-                                     GpuColor(88, 128, 172), 110, 5,
-                                     GpuColor(210, 230, 250), 54,
-                                     GpuColor(255, 255, 255), 34);
+                                     design::accent(), 110, 5,
+                                     design::hairline(), 54,
+                                     design::text(), 34);
             IconDraw(ICON_FILE, rx + 4, ry + 8, 20);
             char name[32];
             fit_label(BootFsName(i), name, sizeof(name), recW - 34);
-            GpuDrawText(name, rx + 28, ry + 10, GpuColor(206, 212, 220));
+            GpuDrawText(name, rx + 28, ry + 10, design::text());
         }
     }
 
     // Bottom bar: user profile + power button.
     int by = g_py + g_ph - 48;
     GpuGlassPanel(g_px + 12, by, g_pw - 24, 40, 10,
-                  GpuColor(52, 56, 64), 130, 6,
-                  GpuColor(200, 214, 232), 40,
-                  GpuColor(255, 255, 255), 28);
-    GpuFillCircle(g_px + 36, by + 20, 14, GpuColor(60, 130, 210));
-    GpuDrawText("N", g_px + 31, by + 9, GpuColor(255, 255, 255));
-    GpuDrawText("Nova 用户", g_px + 58, by + 12, GpuColor(224, 230, 238));
+                  design::ink3(), 130, 6,
+                  design::hairline(), 40,
+                  design::text(), 28);
+    GpuFillCircle(g_px + 36, by + 20, 14, design::accent());
+    GpuDrawText("N", g_px + 31, by + 9, design::text());
+    GpuDrawText("Nova 用户", g_px + 58, by + 12, design::text());
     int powerX = g_px + g_pw - 56;
     bool powerHover = mx >= powerX && mx < powerX + 36 && my >= by && my < by + 40;
     GpuGlassPanel(powerX, by + 2, 36, 36, 8,
-                  powerHover ? GpuColor(214, 72, 82) : GpuColor(60, 62, 70),
+                  powerHover ? design::bad() : design::ink3(),
                   powerHover ? 170 : 120, 4,
-                  GpuColor(230, 240, 250), powerHover ? 80 : 40,
-                  GpuColor(255, 255, 255), 34);
+                  design::hairline(), powerHover ? 80 : 40,
+                  design::text(), 34);
     int pcx = powerX + 18, pcy = by + 20;
-    GpuDrawLine(pcx, pcy - 9, pcx, pcy + 1, GpuColor(230, 236, 244));
-    GpuDrawRect(pcx - 7, pcy - 2, 14, 7, GpuColor(230, 236, 244), 2);
+    GpuDrawLine(pcx, pcy - 9, pcx, pcy + 1, design::text());
+    GpuDrawRect(pcx - 7, pcy - 2, 14, 7, design::text(), 2);
     g_powerMenuX = powerX;
     g_powerMenuY = by;
 
@@ -254,21 +255,21 @@ void StartMenuDraw(int mx, int my, int barH)
         int mw = 150, mh = 96;
         int mxp = powerX - mw + 36, myp = by - mh - 8;
         if (myp < g_py + 4) myp = g_py + 4;
-        GpuFillRoundRect(mxp + 3, myp + 4, mw, mh, 8, GpuColor(0, 0, 0));
+        GpuFillRoundRect(mxp + 3, myp + 4, mw, mh, 8, design::ink0());
         GpuGlassPanel(mxp, myp, mw, mh, 10,
-                      GpuColor(40, 44, 52), 200, 18,
-                      GpuColor(200, 214, 232), 70,
-                      GpuColor(255, 255, 255), 40);
+                      design::ink2(), 200, 18,
+                      design::hairline(), 70,
+                      design::text(), 40);
         const char* labels[] = { "睡眠", "关机", "重启" };
         for (int i = 0; i < 3; ++i) {
             bool h = mx >= mxp && mx < mxp + mw && my >= myp + 4 + i * 30 &&
                      my < myp + 4 + (i + 1) * 30;
             if (h) GpuGlassPanel(mxp + 3, myp + 4 + i * 30, mw - 6, 28, 6,
-                                 GpuColor(80, 120, 166), 120, 4,
-                                 GpuColor(210, 230, 250), 50,
-                                 GpuColor(255, 255, 255), 30);
+                                 design::accent(), 120, 4,
+                                 design::hairline(), 50,
+                                 design::text(), 30);
             GpuDrawText(labels[i], mxp + 14, myp + 9 + i * 30,
-                        GpuColor(226, 232, 240));
+                        design::text());
         }
     }
 }

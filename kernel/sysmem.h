@@ -4,7 +4,7 @@
 
 // Total usable physical RAM reported by the firmware memory map, captured
 // before ExitBootServices.  This is the machine's real memory size, distinct
-// from the fixed 64 MiB kernel heap.
+// from the 192 MiB kernel heap.
 u64 SystemMemoryBytes();
 u32 SystemMemoryMb();
 
