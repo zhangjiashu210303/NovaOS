@@ -9,6 +9,7 @@
 #include "format.h"
 #include "wm.h"
 #include "glass.h"
+#include "design.h"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -403,12 +404,12 @@ static void fit_px(const char* src, char* dst, usize cap, int maxPx)
 
 static void nav_button(int bx, int by, int size, int icon, bool hover, bool enabled)
 {
-    u32 col = !enabled ? GpuColor(90, 94, 100) :
-              hover ? GpuColor(88, 120, 156) : GpuColor(52, 56, 64);
+    u32 col = !enabled ? design::ink4() :
+              hover ? design::accent() : design::ink3();
     GpuGlassPanel(bx, by, size, size, 6,
                   col, hover ? (u8)150 : (u8)100, 4,
                   GpuColor(210, 226, 244), hover ? (u8)60 : (u8)26,
-                  GpuColor(255, 255, 255), hover ? (u8)48 : (u8)24);
+                  design::text(), hover ? (u8)48 : (u8)24);
     if (enabled) IconDraw(icon, bx + (size - 20) / 2, by + (size - 20) / 2, 20);
 }
 
@@ -416,15 +417,15 @@ static void cmd_button(int bx, int by, int bw, int bh, int icon, const char* lab
                        bool hover, int fh)
 {
     GpuGlassPanel(bx, by, bw, bh, 6,
-                  hover ? GpuColor(88, 120, 156) : GpuColor(50, 54, 62),
+                  hover ? design::accent() : design::ink3(),
                   hover ? (u8)148 : (u8)96, 4,
                   GpuColor(210, 226, 244), hover ? (u8)58 : (u8)24,
-                  GpuColor(255, 255, 255), hover ? (u8)46 : (u8)22);
+                  design::text(), hover ? (u8)46 : (u8)22);
     if (icon >= 0) IconDraw(icon, bx + 5, by + (bh - 20) / 2, 20);
     int tx = bx + (icon >= 0 ? 28 : 8);
     char txt[32];
     fit(label, txt, sizeof(txt), 12);
-    GpuDrawText(txt, tx, by + (bh - fh) / 2, GpuColor(220, 226, 232));
+    GpuDrawText(txt, tx, by + (bh - fh) / 2, design::text());
 }
 
 struct NavItem { const char* label; int icon; int view; };
@@ -445,12 +446,12 @@ static const NavItem kPc[] = {
 static void draw_nav_pane(const FLayout& L, int mx, int my)
 {
     GpuFillRectAlpha(L.x, L.y + L.navH + L.cmdH, L.paneW,
-                L.h - L.navH - L.cmdH, GpuColor(26, 29, 35), 150);
+                L.h - L.navH - L.cmdH, design::ink1(), 150);
     GpuFillRect(L.x + L.paneW - 1, L.y + L.navH + L.cmdH, 1,
-                L.h - L.navH - L.cmdH, GpuColor(96, 106, 122));
+                L.h - L.navH - L.cmdH, design::ink5());
     int yy = L.y + L.navH + L.cmdH + 8;
     const int rowH = L.fh + 12;
-    GpuDrawText("快速访问", L.x + 12, yy, GpuColor(130, 138, 148));
+    GpuDrawText("快速访问", L.x + 12, yy, design::textMuted());
     yy += rowH;
     for (unsigned i = 0; i < sizeof(kQuick) / sizeof(kQuick[0]) && yy < L.y + L.h - 20; ++i) {
         bool sel = g_view == kQuick[i].view;
@@ -458,17 +459,17 @@ static void draw_nav_pane(const FLayout& L, int mx, int my)
                      my >= yy - 2 && my < yy + rowH - 2;
         if (sel || hover)
             GpuGlassPanel(L.x + 4, yy - 2, L.paneW - 8, rowH - 2, 6,
-                          sel ? GpuColor(64, 124, 178) : GpuColor(66, 70, 80),
+                          sel ? design::accent() : design::ink3(),
                           sel ? (u8)140 : (u8)96, 4,
-                          GpuColor(210, 230, 250), sel ? (u8)54 : (u8)24,
-                          GpuColor(255, 255, 255), sel ? (u8)40 : (u8)20);
+                          design::hairline(), sel ? (u8)54 : (u8)24,
+                          design::text(), sel ? (u8)40 : (u8)20);
         IconDraw(kQuick[i].icon, L.x + 10, yy - 2, 18);
         GpuDrawText(kQuick[i].label, L.x + 34, yy,
-                    sel ? GpuColor(235, 245, 255) : GpuColor(205, 211, 218));
+                    sel ? design::text() : design::text());
         yy += rowH;
     }
     yy += 6;
-    GpuDrawText("此电脑", L.x + 12, yy, GpuColor(130, 138, 148));
+    GpuDrawText("此电脑", L.x + 12, yy, design::textMuted());
     yy += rowH;
     for (unsigned i = 0; i < sizeof(kPc) / sizeof(kPc[0]) && yy < L.y + L.h - 20; ++i) {
         bool sel = g_view == kPc[i].view;
@@ -476,33 +477,33 @@ static void draw_nav_pane(const FLayout& L, int mx, int my)
                      my >= yy - 2 && my < yy + rowH - 2;
         if (sel || hover)
             GpuGlassPanel(L.x + 4, yy - 2, L.paneW - 8, rowH - 2, 6,
-                          sel ? GpuColor(64, 124, 178) : GpuColor(66, 70, 80),
+                          sel ? design::accent() : design::ink3(),
                           sel ? (u8)140 : (u8)96, 4,
-                          GpuColor(210, 230, 250), sel ? (u8)54 : (u8)24,
-                          GpuColor(255, 255, 255), sel ? (u8)40 : (u8)20);
+                          design::hairline(), sel ? (u8)54 : (u8)24,
+                          design::text(), sel ? (u8)40 : (u8)20);
         IconDraw(kPc[i].icon, L.x + 10, yy - 2, 18);
         char txt[32];
         fit_px(kPc[i].label, txt, sizeof(txt), L.paneW - 40);
         GpuDrawText(txt, L.x + 34, yy,
-                    sel ? GpuColor(235, 245, 255) : GpuColor(205, 211, 218));
+                    sel ? design::text() : design::text());
         yy += rowH;
     }
 }
 
 static void draw_list(const FLayout& L, int mx, int my)
 {
-    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.gh + 4, GpuColor(27, 27, 30));
+    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.gh + 4, design::ink0());
     // Column header.
-    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.listRowH, GpuColor(38, 38, 42));
+    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.listRowH, design::ink2());
     const char* sortMark = g_sortAsc ? "^" : "v";
     char head[64];
     format(head, sizeof(head), "名称 %s", g_sort == 0 ? sortMark : "");
-    GpuDrawText(head, L.nameX - 22, L.gy - 2, GpuColor(185, 192, 200));
+    GpuDrawText(head, L.nameX - 22, L.gy - 2, design::textMuted());
     format(head, sizeof(head), "大小 %s", g_sort == 1 ? sortMark : "");
-    GpuDrawText(head, L.sizeX, L.gy - 2, GpuColor(185, 192, 200));
+    GpuDrawText(head, L.sizeX, L.gy - 2, design::textMuted());
     format(head, sizeof(head), "类型 %s", g_sort == 2 ? sortMark : "");
-    GpuDrawText(head, L.typeX, L.gy - 2, GpuColor(185, 192, 200));
-    GpuFillRect(L.gx - 8, L.gy + L.listRowH - 5, L.gw + 8, 1, GpuColor(58, 58, 64));
+    GpuDrawText(head, L.typeX, L.gy - 2, design::textMuted());
+    GpuFillRect(L.gx - 8, L.gy + L.listRowH - 5, L.gw + 8, 1, design::ink3());
 
     int y0 = L.gy + L.listRowH - 2;
     for (int i = 0; i < g_count; ++i) {
@@ -513,24 +514,24 @@ static void draw_list(const FLayout& L, int mx, int my)
                      my >= ry && my < ry + L.listRowH;
         if (sel || hover)
             GpuFillRect(L.gx - 8, ry, L.gw + 8, L.listRowH,
-                        sel ? GpuColor(45, 82, 110) : GpuColor(50, 51, 56));
+                        sel ? design::accent() : design::ink3());
         IconDraw(g_entries[i].icon, L.gx - 4, ry + 1, L.listRowH - 4);
         char name[64];
         fit_px(g_entries[i].name, name, sizeof(name), L.sizeX - L.nameX - 8);
         GpuDrawText(name, L.nameX, ry + (L.listRowH - L.fh) / 2,
-                    sel ? GpuColor(240, 248, 255) : GpuColor(214, 220, 226));
+                    sel ? design::text() : GpuColor(214, 220, 226));
         char sz[24];
         if (g_entries[i].target < 0 && g_entries[i].size)
             format(sz, sizeof(sz), "%u KB", (unsigned)(g_entries[i].size / 1024));
         else
             format(sz, sizeof(sz), "%s", g_entries[i].target >= 0 ? "文件夹" : "—");
         GpuDrawText(sz, L.sizeX, ry + (L.listRowH - L.fh) / 2,
-                    GpuColor(176, 184, 192));
+                    design::textMuted());
         const char* type = icon_for(g_entries[i].name) == ICON_IMAGE ? "图像" :
                            icon_for(g_entries[i].name) == ICON_DOCUMENTS ? "文档" :
                            g_entries[i].target >= 0 ? "文件夹" : "文件";
         GpuDrawText(type, L.typeX, ry + (L.listRowH - L.fh) / 2,
-                    GpuColor(176, 184, 192));
+                    design::textMuted());
     }
     if (!g_count)
         GpuDrawText("此文件夹为空", L.gx + 10, L.gy + 10, GpuColor(140, 146, 154));
@@ -539,7 +540,7 @@ static void draw_list(const FLayout& L, int mx, int my)
 static void draw_grid(const FLayout& L, int mx, int my)
 {
     if (!g_grid) { draw_list(L, mx, my); return; }
-    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.gh + 4, GpuColor(27, 27, 30));
+    GpuFillRect(L.gx - 8, L.gy - 4, L.gw + 8, L.gh + 4, design::ink0());
     int iconSize = L.cellW >= 100 ? 44 : 34;
     for (int i = 0; i < g_count; ++i) {
         int col = i % L.cols, row = i / L.cols;
@@ -551,8 +552,8 @@ static void draw_grid(const FLayout& L, int mx, int my)
             GpuGlassPanel(cx + 2, cy + 2, L.cellW - 6, L.cellH - 6, 8,
                           sel ? GpuColor(56, 122, 178) : GpuColor(64, 68, 78),
                           sel ? (u8)128 : (u8)88, 5,
-                          GpuColor(210, 230, 250), sel ? (u8)52 : (u8)24,
-                          GpuColor(255, 255, 255), sel ? (u8)40 : (u8)20);
+                          design::hairline(), sel ? (u8)52 : (u8)24,
+                          design::text(), sel ? (u8)40 : (u8)20);
         IconDraw(g_entries[i].icon, cx + (L.cellW - iconSize) / 2 - 2,
                  cy + 10, iconSize);
         char txt[64];
@@ -561,7 +562,7 @@ static void draw_grid(const FLayout& L, int mx, int my)
         int tx = cx + (L.cellW - tw) / 2;
         if (tx < cx + 4) tx = cx + 4;
         GpuDrawText(txt, tx, cy + 14 + iconSize,
-                    sel ? GpuColor(240, 248, 255) : GpuColor(215, 220, 226));
+                    sel ? design::text() : GpuColor(215, 220, 226));
     }
     if (!g_count)
         GpuDrawText("此文件夹为空", L.gx + 10, L.gy + 10, GpuColor(140, 146, 154));
@@ -585,7 +586,7 @@ static void draw_details(const FLayout& L, int mx, int my)
     py += ph + 12;
     char line[128];
     fit_px(e ? e->name : view_name(g_view), line, sizeof(line), L.detailsW - 28);
-    GpuDrawText(line, dx + 16, py, GpuColor(232, 238, 244));
+    GpuDrawText(line, dx + 16, py, design::text());
     py += L.fh + 14;
     GpuFillRoundRect(dx + 16, py, 74, L.fh + 10, 5, GpuColor(58, 59, 64));
     GpuDrawText("共享", dx + 34, py + 4, GpuColor(215, 222, 230));
@@ -644,19 +645,19 @@ static void draw_context_menu()
     int n = menu_count();
     int rowH = GpuTextHeight(1) + 14;
     int w = g_menuW, h = n * rowH + 8;
-    GpuFillRoundRect(g_menuX + 3, g_menuY + 4, w, h, 8, GpuColor(0, 0, 0));
+    GpuFillRoundRect(g_menuX + 3, g_menuY + 4, w, h, 8, design::ink0());
     GpuGlassPanel(g_menuX, g_menuY, w, h, 10,
                   GpuColor(38, 42, 50), 205, 18,
                   GpuColor(200, 216, 236), 56,
-                  GpuColor(255, 255, 255), 34);
+                  design::text(), 34);
     const MenuItem* items = menu_items();
     for (int i = 0; i < n; ++i) {
         int ry = g_menuY + 4 + i * rowH;
         if (i == g_menuHover)
             GpuGlassPanel(g_menuX + 3, ry, w - 6, rowH, 6,
                           GpuColor(70, 122, 172), 130, 4,
-                          GpuColor(210, 230, 250), 50,
-                          GpuColor(255, 255, 255), 34);
+                          design::hairline(), 50,
+                          design::text(), 34);
         IconDraw(items[i].icon, g_menuX + 8, ry + (rowH - 18) / 2, 18);
         GpuDrawText(items[i].label, g_menuX + 34, ry + (rowH - GpuTextHeight(1)) / 2,
                     GpuColor(226, 232, 238));
@@ -669,11 +670,11 @@ static void draw_properties(const FLayout& L, int mx, int my)
     int ph = L.gh < 360 ? L.gh - 40 : 360;
     int px = L.gx + (L.gw - pw) / 2;
     int py = L.gy + (L.gh - ph) / 2;
-    GpuFillRoundRect(px + 4, py + 6, pw, ph, 10, GpuColor(0, 0, 0));
+    GpuFillRoundRect(px + 4, py + 6, pw, ph, 10, design::ink0());
     GpuGlassPanel(px, py, pw, ph, 12,
                   GpuColor(34, 38, 46), 205, 20,
                   GpuColor(200, 216, 236), 60,
-                  GpuColor(255, 255, 255), 38);
+                  design::text(), 38);
     int th = L.fh + 24;
     GpuFillRoundRectAlpha(px, py, pw, th, 10, GpuColor(52, 58, 68), 180);
     GpuDrawText("属性", px + 16, py + (th - L.fh) / 2, GpuColor(234, 238, 244));
@@ -721,7 +722,7 @@ void FilesDraw(int x, int y, int w, int h, int mx, int my)
 
     // Navigation strip (glass).
     GpuFillRectAlpha(x, y, w, L.navH, GpuColor(44, 48, 56), 170);
-    GpuFillRect(x, y + L.navH - 1, w, 1, GpuColor(96, 106, 122));
+    GpuFillRect(x, y + L.navH - 1, w, 1, design::ink5());
     int by = y + 4;
     nav_button(L.backX, by, L.navBtnW, ICON_BACK,
                mx >= L.backX && mx < L.backX + L.navBtnW && my >= by && my < by + L.navBtnW,
@@ -738,7 +739,7 @@ void FilesDraw(int x, int y, int w, int h, int mx, int my)
     GpuGlassPanel(L.crumbX, by + 1, L.crumbW, L.navBtnW - 2, 7,
                   GpuColor(38, 42, 50), 120, 4,
                   GpuColor(200, 216, 236), 30,
-                  GpuColor(255, 255, 255), 22);
+                  design::text(), 22);
     IconDraw(ICON_COMPUTER, L.crumbX + 6, by + 5, 18);
     char crumb[128];
     if (g_view == FV_COMPUTER)
@@ -767,7 +768,7 @@ void FilesDraw(int x, int y, int w, int h, int mx, int my)
 
     // Command bar.
     int cy = y + L.navH;
-    GpuFillRect(x, cy, w, L.cmdH, GpuColor(38, 38, 42));
+    GpuFillRect(x, cy, w, L.cmdH, design::ink2());
     int bh = L.cmdH - 8, bx = x + 8;
     struct Cmd { int icon; const char* label; int id; int width; };
     static const Cmd cmds[] = {

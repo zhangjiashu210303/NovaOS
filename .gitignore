@@ -32,3 +32,9 @@ shot*.png
 esp/NOVAOS/PYTHON.EXE
 esp/NOVAOS/PYTHON.LIB
 programs/ruststd/target/
+
+# Python bytecode from tools/*.py
+__pycache__/
+
+# Cross-compilation outputs (Linux host, clang+lld+nasm)
+build-cross/

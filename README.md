@@ -4,6 +4,21 @@ A small 64-bit hobby operating system: NASM + MSVC + QEMU, UEFI-booted, with a
 native graphical desktop, a PE32+ program loader, a growing Win32/CRT
 compatibility layer, and support for freestanding Rust programs.
 
+## Branches
+
+Two long-lived branches share the same sources but differ in what is committed:
+
+- `main` — release: sources plus the prebuilt programs in `esp/NOVAOS`
+  (`.EXE`, `TESTDLL.DLL`) and `disk/ntfs.img.pre-exe`, so a fresh clone can
+  boot without a Windows/MSVC toolchain.
+- `pre` — pre-release: **sources only, no compiled artifacts**.  Build
+  `esp/EFI/BOOT/BOOTX64.EFI` and the programs in `programs/build/` yourself
+  before booting, and do not commit the results on this branch.
+
+Changes land on `pre` first and are rebuilt/verified in QEMU there; once a build
+passes, `pre` is merged into `main` and the artifacts are regenerated on
+`main`.
+
 ## Features
 
 - **Liquid Glass UI**: a unified glassmorphism design system (`kernel/glass.h`)
@@ -17,28 +32,36 @@ compatibility layer, and support for freestanding Rust programs.
   smoothly; the wallpaper uses a low-saturation diffuse wash so colour bleeds
   through the glass while text stays readable.  Solid primary buttons stay
   opaque for contrast.
-- UEFI (GOP) boot into long mode, own GDT/IDT/paging, 64 MiB kernel heap.
+- UEFI (GOP) boot into long mode, own GDT/IDT/paging, 192 MiB kernel heap
+  (first-fit free list: `kfree` really returns memory to the arena).
 - Native GPU driver (no VBE/VESA): Bochs/QEMU **stdvga** (DISPI), **virtio-gpu**
   2D, generic PCI LFB, with a GOP fallback.
 - `GPU.CFG` selects `driver=`, `width=`, `height=`, `bpp=` and an optional
   forced `mode=` (GOP index) from NTFS or the boot ESP.  The firmware mode list
   is probed by actually calling `SetMode` (some firmware hides the native mode
-  from `QueryMode`); the chosen/best mode is written to `\NOVAOS\MODES.TXT`.
+  from `QueryMode`).  The chosen/best mode is reported on the shell and used for
+  the session; it is **not** written to `\NOVAOS\MODES.TXT` — firmware FAT
+  writes can hang on real USB media, so that write path is disabled.
 - Adaptive UI: large panels render at a 1920x1080 logical surface and scale up,
   while panels below 1440 px wide switch to a compact 8x16 font and tighter
   layout (so 1024x768 is readable instead of oversized).
 - Smooth pointer: static chrome is cached in a background buffer, and a mouse
   move only restores the cursor underlay and blits the small dirty rectangle.
 - PS/2 mouse with a Windows-style arrow cursor, keyboard, AC'97 audio,
-  multitasking, NTFS read-only.
+  cooperative multitasking (interrupts keep time and collect input; switching
+  only happens at `thread_yield()`), NTFS read-only.
 - ACPI power management: `poweroff` walks RSDP -> RSDT/XSDT -> FADT, parses
   `_S5_` from the DSDT and performs the real S5 transition (QEMU ports are a
   fallback).  The status bar and `sysinfo` report total physical RAM from the
-  UEFI memory map, separate from the 64 MiB kernel heap.
+  UEFI memory map, separate from the 192 MiB kernel heap.
 - Built-in **nova browser** view (local page skeleton with scrolling), the
   starting point for the HTML/CSS subset and network stack.
 - PE32+ loader with base relocations, by-name import resolution, and the
   `nova_*` native API (`nova_print`, `nova_alloc`, `nova_exit`, ...).
+- Fault containment: a CPU exception (page fault, divide-by-zero, invalid
+  opcode) inside a loaded program unwinds that program back to the shell and
+  closes its task instead of halting the machine.  `RaiseException` — reached by
+  Rust `panic!` and C++ `throw` — ends the program the same way.
 - Win32/CRT shim so static-CRT (`/MT`) MSVC programs run.
 - PE32+ DLL loader: `LoadLibraryA/W`, `LoadLibraryExA/W`, `GetProcAddress`,
   `FreeLibrary`, `GetModuleHandle*` and `DisableThreadLibraryCalls`, with base
@@ -46,8 +69,10 @@ compatibility layer, and support for freestanding Rust programs.
   and dependency reference counting.  Known system DLL names resolve to the
   built-in Win32 shim; images stay mapped for the session and a later load maps
   a fresh copy.
-- USB boot: the ESP is preloaded (`\NOVAOS`) so `ls`/`cat`/`run` work on real
-  hardware without an NTFS volume.
+- USB boot: the ESP is preloaded (`\NOVAOS`) through UEFI `SimpleFileSystem`
+  so `ls`/`cat`/`run` work on real hardware without an NTFS volume.  This is a
+  firmware file-service preload, **not** a USB mass-storage driver; the kernel
+  cannot read a USB stick on its own.
 - **rustwei**: a freestanding Rust (`no_std`) program linked to the NovaOS
   native ABI and run by the PE loader.
 - **Writable RAM drive** (`ramfs`): real create/delete/rename/read/write in the
@@ -139,8 +164,9 @@ and functional SRWLock/CriticalSection/InitOnce/ConditionVariable objects.
 
 - Real Intel/AMD/NVIDIA mode-setting is not implemented; only the generic LFB
   and GOP fallback are available on such hardware.
-- NTFS is read-only; the exFAT data partition and USB mass storage are not yet
-  readable by the kernel (programs boot from the ESP preload).
+- NTFS and the exFAT data partition are read-only; exFAT is readable (MBR
+  partitioned, root directory only).  USB mass storage is not readable by the
+  kernel — programs boot from the ESP preload.
 - The Win32 layer covers static-CRT console programs, dynamically linked Rust
   `std` binaries and PE32+ DLLs; it still has no real windows, SEH unwinding,
   or GUI subsystem.
@@ -150,9 +176,11 @@ and functional SRWLock/CriticalSection/InitOnce/ConditionVariable objects.
 `PYTHON.EXE` is RustPython built for `x86_64-pc-windows-msvc` as a *pure
 interpreter* (no frozen stdlib); the standard library ships separately as
 `PYTHON.LIB`, a flat archive (`PYLIB001` header, name + payload pairs) that the
-Win32 shim exposes as the virtual directory `C:/lib`.  Import works because the
-shim answers attribute queries, `FindFirstFileW` and directory opens for that
-virtual tree; `pylib` in the shell prints a self-test of every stage.
+Win32 shim exposes as the virtual directory `C:/lib`.  Import resolution is
+implemented — the shim answers attribute queries, `FindFirstFileW` and directory
+opens for that virtual tree — but the interpreter is **not runnable yet**: it
+takes a `#GP` before the REPL (see *Known issue*).  `pylib` in the shell prints a
+self-test of every stage.
 
 Build and deploy:
 
