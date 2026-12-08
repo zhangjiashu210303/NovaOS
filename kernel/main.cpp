@@ -21,6 +21,8 @@
 #include "shell.h"
 #include "sysmem.h"
 #include "power.h"
+#include "cpu.h"
+#include "smp.h"
 
 extern "C" void cpu_halt();
 extern "C" void cpu_sti();
@@ -191,7 +193,7 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".TXT") || name_ends_with(name, ".APP") ||
            name_ends_with(name, ".DLL") || name_ends_with(name, ".PY") ||
            name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
-           name_ends_with(name, ".DAT");
+           name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP");
 }
 
 static void u16_to_ascii(const CHAR16* src, char* dst, usize cap)
@@ -1070,6 +1072,8 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     PicInit();
     PitInit(100);
     fpu_init();
+    CpuProbe();
+    SmpInit();
     SchedulerInit();
 
     // Bring up the disk and file system first: GPU.CFG lives on NTFS.

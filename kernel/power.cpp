@@ -28,6 +28,11 @@ void PowerSetRsdp(u64 rsdp)
     g_savedRsdp = rsdp;
 }
 
+u64 PowerGetRsdp()
+{
+    return g_savedRsdp;
+}
+
 static u64 find_rsdp()
 {
     if (g_savedRsdp) {

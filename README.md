@@ -54,6 +54,24 @@ passes, `pre` is merged into `main` and the artifacts are regenerated on
   `_S5_` from the DSDT and performs the real S5 transition (QEMU ports are a
   fallback).  The status bar and `sysinfo` report total physical RAM from the
   UEFI memory map, separate from the 192 MiB kernel heap.
+- **`.NVP` native program format** (`kernel/nvp.h`): 64-byte header, magic
+  `4E 56 4F 53 50 52 47 01`, ABI v2, fixed load base.  No PE/COFF, no `MZ`, no
+  Win32 layer, no dynamic loader — programs are linked at `0x20000000` with
+  zero relocations and mapped straight in.  The 160-byte `NvpApi` table (19
+  entries) is passed in RCX; a compile-time assert pins every field offset.
+- **Rust browser engine** (`programs/rust-browser`): parse → style → layout →
+  paint, written in `no_std` Rust for `x86_64-unknown-none` and shipped as a
+  280 KB `.NVP` image.  `tools/build_rust_nvp.sh` + `tools/mknvp_elf.py`
+  produce it.
+- **Fault containment**: each program runs on a private 4 MiB stack above a
+  2 MiB guard hole, with the first 2 MiB of address space unmapped, and `#PF`
+  / `#DF` run on an IST2 fault stack.  Null writes, divide-by-zero, `ud2`,
+  stack overflow and `#GP` all end at a `setjmp` recovery point; `crashtest`
+  proves five of them in a row without the shell noticing.
+- **Real SMP**: ACPI MADT → LAPIC → 16-bit trampoline at `0x6000` →
+  INIT-SIPI-SIPI.  `smp bench` runs one FNV-1a job split across cores and
+  reports the speedup plus an L1-blocked vs. streaming vs. strided cache
+  comparison.  `cpu` prints the CPUID topology and L1/L2/L3 descriptors.
 - Built-in **nova browser** view (local page skeleton with scrolling), the
   starting point for the HTML/CSS subset and network stack.
 - PE32+ loader with base relocations, by-name import resolution, and the
@@ -144,6 +162,12 @@ powershell -ExecutionPolicy Bypass -File tools\update-usb.ps1
 
 ## Rust support
 
+- **`.NVP` programs (the native path)**: `programs/rust-browser`,
+  `programs/rust-hello` and `programs/rust-crash` are `#![no_std]`
+  `#![no_main]` crates for `x86_64-unknown-none`.  `tools/build_rust_nvp.sh`
+  builds all eight images (`BROWSER`, `RHELLO`, `CNULL`, `CDIV0`, `CUD2`,
+  `CSTK`, `CGDT`) into `build-nvp/`.  The kernel then runs them with
+  `run browser.nvp`; there is no PE header involved at any point.
 - `programs/rustwei` is a `#![no_std]` staticlib for `x86_64-pc-windows-msvc`.
   `programs/build_rust.bat` builds it and links `RUSTWEI.EXE` against
   `programs/novaos.def` (documented in `programs/novaos_rust.h`).

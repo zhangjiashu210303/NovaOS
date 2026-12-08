@@ -1,0 +1,18 @@
+[package]
+name = "rust-crash"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = []
+null = []      # write through a null pointer
+div0 = []      # integer divide by zero
+ud2 = []       # invalid opcode
+stack = []     # unbounded recursion
+gp = []        # load a system descriptor into DS (general protection fault)
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = false
+codegen-units = 1

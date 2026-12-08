@@ -3,7 +3,7 @@
 对应审查报告：`NovaOS-实现问题报告.md`（commit `55b053a`）。
 本分支（`pre`）只放源码，不含 `BOOTX64.EFI`、`*.EXE`、`*.DLL`、`*.img`。
 
-> **验证范围**：当前环境是 Linux，没有 MSVC，无法产出 `BOOTX64.EFI`，也无法启动 QEMU 验证。下文每一项都做了能做的静态验证（见 §4），但**运行时行为仍需在 Windows + QEMU 上复测**。
+> **验证范围**：本轮的验证是在 Linux 上用 `tools/cross_build.sh`（clang++/lld-link/nasm）产出 `BOOTX64.EFI`，再用 QEMU + OVMF 真正启动、截图、读串口完成的；§7 的每一项都有实机输出。§1–§6 的早期条目仍按当时条件只做了静态验证。
 
 ---
 
@@ -120,4 +120,142 @@ CPL2 CLI test : fault vector=13 at CPL2  PASS (#GP, CPL>0 cannot cli)
 bash tools/cross_build.sh                 # 交叉编译
 cp build-cross/BOOTX64.EFI /tmp/nova-esp/EFI/BOOT/BOOTX64.EFI
 # QEMU/OVMF 启动，shell 中输入：ring
+```
+
+---
+
+## 7. NVP v2 + Rust 内核 + 崩溃隔离 + 多核（本轮新增）
+
+上一节之后用户给了一条硬约束：**程序格式必须是自己的，不许用 PE/COFF，不许 `.EXE` 后缀，不许 Windows 兼容层；浏览器内核必须用 Rust 写；任何程序崩溃必须被隔离；要真正用上多核与 L1/L2/L3。**
+
+### 7.1 NVP v2：固定基址、零重定位
+
+`kernel/nvp.h` 定义 64 字节 packed 头：
+
+| 偏移 | 字段 | 说明 |
+| --- | --- | --- |
+| 0x00 | `magic[8]` | `4E 56 4F 53 50 52 47 01`（`NVOSPRG\1`） |
+| 0x08 | `abiVersion` | 2 |
+| 0x0C | `headerSize` | 64 |
+| 0x10 | `imageSize` / `memSize` | 两者相等：程序自带 `.bss` 的零页由加载器补 |
+| 0x1C | `entryOffset` | 相对镜像首字节 |
+| 0x20 | `flags` | `NVP_FLAG_FIXED_BASE = 1` |
+| 0x24 | `reserved` | **链接基址** `0x20000000` |
+| 0x2C | `relocs` | 0 |
+
+关键点：Rust 侧用 `link.ld` 把镜像固定链接到 `0x20000000`，`readelf -r` 显示无重定位，`llvm-objcopy -O binary` 出来就是可执行镜像。加载器因此**不做重定位**，只按地址映射、清 `.bss`、把 API 表指针放到 RCX 上跳进去。字符串 `MZ` 从头到尾不出现。
+
+`NvpApi` 固定 160 字节、19 个入口（`print/fill/text/present/http_get/read_file/...`），编译期用 `const _: () = assert!(...)` 卡住每个字段的偏移，改 ABI 会在编译时报错而不是运行时炸。
+
+### 7.2 Rust → `.NVP` 工具链
+
+`programs/rust-browser`、`rust-hello`、`rust-crash` 三个 `no_std` crate，目标 `x86_64-unknown-none`：
+
+- `#![no_main]` + `extern "win64" fn nvp_main(api: *const NvpApi) -> !`（与内核调用约定一致）；
+- `panic = "abort"`、`lto = false`（开 LTO 会让 `llvm-objcopy` 读到 bitcode）、自定义 `link.ld`；
+- `tools/build_rust_nvp.sh` 一条命令产出全部 8 个镜像，`tools/mknvp_elf.py` 负责剥段 + 打头。
+
+实测：`BROWSER.NVP entry=+0x0 image=280008 mem=280008 relocs=0 base=0x20000000`。
+
+### 7.3 四阶段渲染引擎（Rust）
+
+`programs/rust-browser/src/engine.rs`：`parse → style → layout → paint`，全部在程序侧完成，内核只提供"画矩形/画字形/提交"三个原语。
+
+本轮修掉的三个真 bug：
+
+| 现象 | 根因 | 修法 |
+| --- | --- | --- |
+| 页面内容重复渲染两遍、`content_h` 涨到 15000 | `Doc::add` 把根节点(0)加成自己的 child，遍历从根无限展开 | `add()` 里加 `parent as usize != idx` 判断 |
+| `<h1>` 不变大、表格/代码块背景被正文盖住 | 文本节点的样式从零算，丢掉父级继承；背景矩形在子节点之后才入队 | 拆出 `style_in(child, parent)` 继承；`DisplayList::insert_rect(at, …)` 把父盒背景**前插**到子命令之前 |
+| `no Win32 call and no PE loader` 渲染成 `callando` | 每个文本节点被 `trim()`，行内标签两侧的空格全丢 | 折叠空白时保留首尾各一个空格，由行内布局决定它是真推进还是行首跳过 |
+
+滚动条百分比也从"偏移/内容高"改成"偏移/可滚动范围"，滚到底显示 100%。
+
+### 7.4 崩溃隔离：三层保护
+
+1. **恢复点**：`pe_setjmp` / `pe_longjmp`，异常处理器把 `vector/rip/cr2` 打出来后 longjmp 回 `NvpRunFile`；
+2. **空指针陷阱区**：进入程序前 `PagingSetPresent(0, 2 MiB, false)`，返回后恢复。恒等映射的前 2 MiB 不再可写，空指针立刻 `#PF`；
+3. **私有栈 + 守卫页**：每个程序 4 MiB 私有栈（`stack_call` 切入），栈底再挖 2 MiB 未映射。栈溢出只会踩守卫页，不会踩到内核栈；
+4. **IST2 故障栈**：`#PF`/`#DF` 从 TSS 的 IST2 走独立 16 KiB 栈。没有它，栈溢出的异常帧会压在坏栈上 → `#PF` → `#DF` → triple fault 整机复位。
+
+`crashtest` 依次跑 5 个镜像，实测：
+
+```
+crashtest 1/5: null pointer write       → page fault cr2=0x40            loader returned -11
+crashtest 2/5: integer divide by zero   → exception 0                    loader returned -11
+crashtest 3/5: invalid opcode           → exception 6                    loader returned -11
+crashtest 4/5: unbounded recursion      → page fault cr2=0x72bffe80      loader returned -11
+crashtest 5/5: system descriptor load   → exception 13 err=0x18          loader returned -11
+crashtest: 5 faulty programs contained, shell still running
+crashtest: heap 28298/196608 KiB, 3 tasks
+```
+
+第 5 例原先写的是 `wrmsr 0xDEADBEEF`，QEMU 对未知 MSR 静默忽略，程序打完 "survived" 就 `exit(0)` —— 那等于**没测**。现在改成 `mov ax,0x18; mov ds,ax`：0x18 是 GDT 里的 TSS（系统描述符，S=0），装进数据段寄存器在任何 x86-64 上必然 `#GP(selector)`，错误码就是 `0x18`。
+
+### 7.5 CPUID 拓扑 / 缓存 与 SMP
+
+`kernel/cpu.cpp` 用 leaf 4 / `0x8000001D`（deterministic cache）、leaf 0xB/0x1F（SMT、core level）、`0x80000005/6`（回退）。`cpu` 命令实测：
+
+```
+brand    QEMU Virtual CPU version 2.5+
+vendor   AuthenticAMD
+family 15 model 107 stepping 1
+4 physical core(s), 4 logical processor(s)
+line size 64 B
+L1 data     64 KiB  32-way  64 B line  shared by 1
+L2 unified 512 KiB    full  64 B line  shared by 1
+L3 unified 16384 KiB  full  64 B line  shared by 1
+summary  4C/4T  L1D 64K/64B  L3 16M/64B
+```
+
+> `full` 是 CPUID 自己报的：qemu64 型号把 L2/L3 的 `EAX[9]`（fully associative）置 1 且 ways 字段留空。真机上这里会显示实际相联度；解码逻辑按 SDM 走，只在 ways 字段为空时才认这个标志。
+
+SMP：ACPI MADT（type 0 / type 9 x2APIC，按 APIC ID 去重）→ LAPIC `MSR 0x1B` 使能 → 16 位 trampoline 拷到物理 `0x6000` → INIT-SIPI-SIPI(vector 6) → AP 在长模式下重载 GDTR/IDTR → `sti; hlt` 睡眠等 IPI。
+
+> 这里踩过一个坑：trampoline 里写 `lgdt [ap_gdtr]` 会产生 link-time 重定位，指向内核镜像地址；拷到 `0x6000` 后 GDTR base 是错的，第一次远跳就 `#GP` → 整机复位。改成 `%define LB 0x6000` / `OFF(x) = x - ap_trampoline_start`，两标签同节差值在汇编期就是常量，`objdump -r` 确认 `.aptramp` 无重定位。
+
+`smp bench`（8 MiB 缓冲、FNV-1a 4 轮、按核数分块）：
+
+```
+serial    1 core    11841510 cycles
+parallel  4 core(s)  4682038 cycles
+speedup   2.70x
+ap wakes  6 (inter-processor interrupts)
+checksum  F19C14A46A56
+```
+
+缓存行为（同一缓冲、同样次数的 load）：`streaming 6031522` / `blocked(L1 分块+prefetch) 5145866` / `strided(每 4 KiB 跳一次) 22198669` —— 分块比流式快 15%，跨步访问慢 3.7 倍，说明预取和分块确实吃到了缓存。
+
+### 7.6 本轮新增/改动文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `kernel/nvp.h` / `kernel/nvp.cpp` | NVP 加载器：头校验、固定基址映射、私有栈+守卫页、`setjmp` 恢复点、API 表 |
+| `kernel/cpu.h` / `kernel/cpu.cpp` | CPUID 拓扑与缓存层级解码、`CpuSummary()` |
+| `kernel/smp.h` / `kernel/smp.cpp` | MADT 解析、AP 启动、`SmpRunParallel`、`SmpBenchmark` |
+| `kernel/lowlevel.asm` | `read_cs/gdtr/idtr`、`gdt_load/load_cs`、`cpu_cpuid`、无重定位 AP trampoline |
+| `kernel/paging.cpp` | `PagingSetPresent()`：按 2 MiB 页翻 PDE present 位并刷 TLB |
+| `kernel/idt.cpp` | `IdtSetVector()`、IST2 故障栈 |
+| `kernel/shell.cpp` | `cpu`、`smp bench`、`crashtest` 三条命令 |
+| `programs/rust-browser/` | 四阶段 Rust 渲染引擎 + 示例页 |
+| `programs/rust-crash/` | 5 个故障注入模式（null/div0/ud2/stack/gp） |
+| `tools/build_rust_nvp.sh`、`tools/mknvp_elf.py` | Rust → `.NVP` 打包 |
+
+### 7.7 复现
+
+```bash
+bash tools/build_rust_nvp.sh     # Rust 程序 → build-nvp/*.NVP
+bash tools/cross_build.sh        # 内核 → build-cross/BOOTX64.EFI
+# 放进 ESP：\EFI\BOOT\BOOTX64.EFI + \NOVAOS\*.NVP + \NOVAOS\PROGRAMS.LST
+```
+
+> `PROGRAMS.LST` 必须列全所有 `.NVP`：ESP 预加载只认清单，漏一个就会出现 `nvp: '…' is too small to be an NVP image`（文件大小读成 0），这个报错很有误导性。
+
+shell 里：
+
+```
+cpu
+smp bench
+crashtest
+run browser.nvp
 ```

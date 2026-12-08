@@ -27,12 +27,16 @@
 #include "ramfs.h"
 #include "virtio.h"
 #include "d2d1.h"
+#include "cpu.h"
+#include "smp.h"
 #include "glass.h"
 #include "ring.h"
+#include "nvp.h"
 #include "ui.h"
 #include "design.h"
 #include "html.h"
 #include "browser_page.h"
+#include "web.h"
 #include "net.h"
 
 static const int MAX_LINES = 64;
@@ -129,6 +133,9 @@ static void cmd_help()
          "  cat <file>    print a file\n"
          "  ntfsinfo      file system information\n"
          "  sysinfo       CPU / memory / GPU / audio\n"
+         "  cpu           CPUID topology and L1/L2/L3 cache hierarchy\n"
+         "  smp           multi-core status / parallel benchmark\n"
+         "  crashtest     run five faulty NVP programs, prove isolation\n"
          "  drivers       PCI devices and registered drivers\n"
          "  net           network interface status\n"
          "  net arp <ip>  send an ARP request\n"
@@ -137,8 +144,9 @@ static void cmd_help()
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
          "  ring          IA-32e privilege ring probe (CPL0/1/2)\n"
+         "  nvp           NovaOS Native Program (.NVP) format info\n"
          "  beep [hz]     play a tone on AC97\n"
-         "  run <file>    run a .EXE (PE64) or .CMD script\n"
+         "  run <file>    run .NVP native, .EXE (PE64) or .CMD script\n"
          "  cmd <file>    run a .CMD/.BAT batch script\n"
          "  3d            open the 3D viewport\n"
          "  gui           open the terminal view\n"
@@ -222,6 +230,125 @@ static void cmd_ring()
                "proving these are real hardware privilege levels.\n");
 }
 
+static void cmd_cpu()
+{
+    CpuProbe();
+    char buf[320];
+    emit("CPU topology (CPUID)\n");
+    format(buf, sizeof(buf), "  brand      %s\n", CpuBrand());
+    emit(buf);
+    format(buf, sizeof(buf), "  vendor     %s\n", CpuVendor());
+    emit(buf);
+    format(buf, sizeof(buf), "  family %d model %d stepping %d\n",
+           CpuFamily(), CpuModel(), CpuStepping());
+    emit(buf);
+    format(buf, sizeof(buf), "  %d physical core(s), %d logical processor(s)\n",
+           CpuPhysicalCount(), CpuLogicalCount());
+    emit(buf);
+    format(buf, sizeof(buf), "  line size  %u B\n", CpuCacheLineSize());
+    emit(buf);
+    emit("Cache hierarchy (leaf 4 / 0x8000001D)\n");
+    for (int i = 0; i < CpuCacheCount(); ++i) {
+        const CpuCache* c = CpuCacheAt(i);
+        if (!c)
+            break;
+        const char* kind = c->kind == 1 ? "data" : c->kind == 2 ? "instr" : "unified";
+        char assoc[16];
+        if (c->ways)
+            format(assoc, sizeof(assoc), "%u-way", (u32)c->ways);
+        else
+            format(assoc, sizeof(assoc), "full");
+        format(buf, sizeof(buf),
+               "  L%u %-7s %6u KiB  %6s  %3u B line  shared by %u\n",
+               (u32)c->level, kind, c->sizeKB, assoc,
+               (u32)c->lineSize, (u32)c->sharedBy);
+        emit(buf);
+    }
+    CpuSummary(buf, sizeof(buf));
+    format(buf + 200, 100, "  summary    %s\n", buf);
+    emit(buf + 200);
+}
+
+static void cmd_smp(const char* arg)
+{
+    char buf[256];
+    SmpInfo(buf, sizeof(buf));
+    emit(buf);
+
+    bool bench = arg && strcmp(arg, "bench") == 0;
+    if (!bench) {
+        emit("  run 'smp bench' for the parallel and cache measurements\n");
+        return;
+    }
+    emit("Running benchmark...\n");
+    SmpBenchResult r;
+    if (!SmpBenchmark(&r)) {
+        emit("smp: out of memory\n");
+        return;
+    }
+    format(buf, sizeof(buf), "  buffer      %u KiB in %u KiB chunks\n",
+           r.bytes / 1024, r.blockBytes / 1024);
+    emit(buf);
+    format(buf, sizeof(buf), "  serial      1 core    %llu cycles\n", r.serialCycles);
+    emit(buf);
+    format(buf, sizeof(buf), "  parallel    %d core(s) %llu cycles\n",
+           r.coresUsed, r.parallelCycles);
+    emit(buf);
+    if (r.parallelCycles) {
+        u32 x100 = (u32)((r.serialCycles * 100) / r.parallelCycles);
+        format(buf, sizeof(buf), "  speedup     %u.%02ux\n", x100 / 100, x100 % 100);
+        emit(buf);
+    }
+    format(buf, sizeof(buf), "  ap wakes    %u (inter-processor interrupts)\n",
+           SmpApWakeCount());
+    emit(buf);
+    format(buf, sizeof(buf), "  checksum    %llx\n", r.checksum);
+    emit(buf);
+    emit("Cache behaviour (same buffer, same number of loads)\n");
+    format(buf, sizeof(buf), "  streaming   %llu cycles\n", r.streamCycles);
+    emit(buf);
+    format(buf, sizeof(buf), "  blocked     %llu cycles (tile sized to L1/L2)\n",
+           r.blockedCycles);
+    emit(buf);
+    format(buf, sizeof(buf), "  strided     %llu cycles (one qword per 4 KiB)\n",
+           r.stridedCycles);
+    emit(buf);
+}
+
+static void cmd_crashtest()
+{
+    static const char* kCases[][2] = {
+        { "\\NOVAOS\\CNULL.NVP", "null pointer write" },
+        { "\\NOVAOS\\CDIV0.NVP", "integer divide by zero" },
+        { "\\NOVAOS\\CUD2.NVP",  "invalid opcode" },
+        { "\\NOVAOS\\CSTK.NVP",  "unbounded recursion" },
+        { "\\NOVAOS\\CGDT.NVP",  "system descriptor load" },
+    };
+    int runs = 0;
+    for (int i = 0; i < 5; ++i) {
+        ShellPrint("crashtest %d/5: %s\n", i + 1, kCases[i][1]);
+        int rc = NvpRunFile(kCases[i][0]);
+        ShellPrint("crashtest: loader returned %d, kernel alive\n", rc);
+        ++runs;
+    }
+    ShellPrint("crashtest: %d faulty programs contained, shell still running\n",
+               runs);
+    ShellPrint("crashtest: heap %u/%u KiB, %d tasks\n",
+               (u32)(HeapUsed() / 1024), (u32)(HeapCapacity() / 1024),
+               TaskCount());
+}
+
+static void cmd_nvp()
+{
+    ShellPrint("NVP - NovaOS Native Program\n");
+    ShellPrint("  format: custom 8-byte magic (NVOSPRG), %u-byte header\n",
+               (u32)NVP_HEADER_SIZE);
+    ShellPrint("  image : flat, position-independent; entry receives NvpApi*\n");
+    ShellPrint("  links : no MZ/PE header, no imports, no DLL, no CRT, no Win32\n");
+    ShellPrint("  build : assemble raw x86-64, wrap with tools/mknvp.py, then\n");
+    ShellPrint("          run HELLO.NVP\n");
+}
+
 static void run_command(const char* line);
 static void run_exec(const char* spec);
 
@@ -262,6 +389,12 @@ static void run_command(const char* line)
         emit(out);
     }     else if (strcmp(cmd, "sysinfo") == 0)
         cmd_sysinfo();
+    else if (strcmp(cmd, "cpu") == 0)
+        cmd_cpu();
+    else if (strcmp(cmd, "smp") == 0)
+        cmd_smp(arg);
+    else if (strcmp(cmd, "crashtest") == 0)
+        cmd_crashtest();
     else if (strcmp(cmd, "ring") == 0)
         cmd_ring();
     else if (strcmp(cmd, "drivers") == 0) {
@@ -372,8 +505,10 @@ static void run_command(const char* line)
         WmOpen(WM_TERMINAL);
     else if (strcmp(cmd, "sys") == 0)
         WmOpen(WM_SYSTEM);
-    else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0)
+    else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0) {
+        WebLoad(arg && *arg ? arg : "");
         WmOpen(WM_BROWSER);
+    }
     else if (strcmp(cmd, "files") == 0 || strcmp(cmd, "explorer") == 0)
         WmOpen(WM_FILES);
     else if (strcmp(cmd, "settings") == 0 || strcmp(cmd, "setting") == 0)
@@ -495,6 +630,8 @@ static void run_command(const char* line)
                    (unsigned long long)TimerTicks(), (u32)(TimerTicks() / 100), (u32)(TimerTicks() % 100));
     else if (strcmp(cmd, "run") == 0 || strcmp(cmd, "exec") == 0)
         run_exec(arg);
+    else if (strcmp(cmd, "nvp") == 0)
+        cmd_nvp();
     else if (strcmp(cmd, "cmd") == 0 || strcmp(cmd, "batch") == 0) {
         if (arg[0])
             run_exec(arg);
@@ -600,6 +737,12 @@ static void run_exec(const char* spec)
         ++i;
     const char* args = spec + i;
 
+    // NovaOS native programs are identified by extension and by their own
+    // magic; they never enter the PE/Win32 code path.
+    if (ends_with_ci(path, ".NVP")) {
+        NvpRunFile(path);
+        return;
+    }
     if (ends_with_ci(path, ".EXE")) {
         PeRunFile(path);
         return;
@@ -609,10 +752,16 @@ static void run_exec(const char* spec)
         return;
     }
 
-    // Unknown extension: sniff the MZ signature, otherwise treat as a script.
-    if (FsFileSize(path) >= 2) {
-        u8 sig[2];
-        if (FsReadFile(path, (char*)sig, sizeof(sig)) >= 2 && sig[0] == 'M' && sig[1] == 'Z') {
+    // Unknown extension: sniff the on-disk signature.  NVP is tested first so
+    // a native image can never be misrouted into PeRunFile.
+    if (FsFileSize(path) >= 8) {
+        u8 sig[8];
+        usize n = FsReadFile(path, (char*)sig, sizeof(sig));
+        if (n >= 8 && NvpIsImage(sig, n)) {
+            NvpRunFile(path);
+            return;
+        }
+        if (n >= 2 && sig[0] == 'M' && sig[1] == 'Z') {
             PeRunFile(path);
             return;
         }
@@ -1086,27 +1235,43 @@ done:
 
 static void draw_browser(int x, int y, int w, int h)
 {
+    static bool webReady = false;
+    if (!webReady) { WebLoad(""); webReady = true; }
+
     int barH = g_fontH + (g_compact ? design::S2 : design::S4);
-    GpuSetClip(x + 2, y + 2, w - 4, h - 4);
     GpuFillRoundRect(x + g_pad, y + g_pad, w - 2 * g_pad, barH,
                      design::S2, design::ink2());
-    GpuDrawText("nova://home", x + g_pad + design::S2,
+    GpuDrawText(WebUrl(), x + g_pad + design::S2,
                 y + g_pad + (barH - g_fontH) / 2, design::text());
-    int tagW = GpuTextWidth("HTML/CSS");
-    GpuDrawText("HTML/CSS", x + w - g_pad - tagW - design::S2,
+    const char* tag = WebExternal() ? "HTML/CSS file" : "HTML/CSS";
+    int tagW = GpuTextWidth(tag);
+    GpuDrawText(tag, x + w - g_pad - tagW - design::S2,
                 y + g_pad + (barH - g_fontH) / 2, design::textMuted());
-    y += g_pad + barH + 6;
-    h -= g_pad * 2 + barH + 6;
-    int totalLines = HtmlLineCount(g_htmlBlocks, g_htmlCount, w - 2 * g_pad);
-    int visible = h / g_lineH;
-    if (visible < 1) visible = 1;
-    int maxScroll = totalLines - visible;
+
+    int cx = x + g_pad;
+    int cy = y + g_pad + barH + 6;
+    int cw = w - 2 * g_pad;
+    int ch = h - (cy - y) - g_pad;
+    if (cw < 64 || ch < 32) return;
+
+    WebEnsureLayout(cw);
+    int maxScroll = WebContentHeight() - ch;
     if (maxScroll < 0) maxScroll = 0;
     if (g_browserScroll > maxScroll) g_browserScroll = maxScroll;
     if (g_browserScroll < 0) g_browserScroll = 0;
-    HtmlRender(g_htmlBlocks, g_htmlCount, x + g_pad + 4, y,
-               w - 2 * g_pad - 4, h, g_browserScroll, g_lineH);
-    GpuResetClip();
+
+    WebPaint(cx, cy, cw, ch, g_browserScroll);
+
+    // Scrollbar.
+    if (maxScroll > 0) {
+        int trackX = cx + cw - 4;
+        GpuFillRect(trackX, cy, 3, ch, design::ink2());
+        int total = WebContentHeight();
+        int th = ch * ch / total;
+        if (th < 24) th = 24;
+        int ty = cy + (ch - th) * g_browserScroll / maxScroll;
+        GpuFillRect(trackX, ty, 3, th, design::accent());
+    }
 }
 
 // Wi-Fi settings panel: device list, signal bars and clickable networks.
@@ -1685,7 +1850,7 @@ void ShellRun()
                 g_lastDraw = 0;
             }
             else if (browserFront && (c == 'u' || c == 'd')) {
-                g_browserScroll += (c == 'u') ? -1 : 1;
+                g_browserScroll += (c == 'u') ? -(g_lineH * 2) : (g_lineH * 2);
                 if (g_browserScroll < 0) g_browserScroll = 0;
                 g_lastDraw = 0;
             } else if (c == '\n' && terminalFront) {

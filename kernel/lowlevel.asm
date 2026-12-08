@@ -530,3 +530,182 @@ ring_fault_payload:
     int     0x80
     hlt
     jmp     $-1
+
+; ---------------------------------------------------------------------------
+; CPUID.  MSVC has no x86-64 inline assembly, so the instruction lives here and
+; every C++ call site goes through this trampoline.
+;
+;   void cpu_cpuid(u32 leaf, u32 sub, u32 out[4]);
+;     rcx = leaf, rdx = sub, r8 = out
+; ---------------------------------------------------------------------------
+global cpu_cpuid
+cpu_cpuid:
+    push    rbx
+    mov     eax, ecx
+    mov     ecx, edx
+    cpuid
+    mov     [r8 + 0],  eax
+    mov     [r8 + 4],  ebx
+    mov     [r8 + 8],  ecx
+    mov     [r8 + 12], edx
+    pop     rbx
+    ret
+
+; ---------------------------------------------------------------------------
+; Descriptor / segment helpers used when an application processor switches
+; from the trampoline GDT to the kernel GDT.
+;
+;   void read_gdtr(void* out10);   void read_idtr(void* out10);
+;   void gdt_load(void* dtr);      void load_cs(u16 selector);
+;   void load_segments(u16 selector);
+; ---------------------------------------------------------------------------
+global read_cs
+read_cs:
+    xor     eax, eax
+    mov     ax, cs
+    ret
+
+global ap_wakeup_stub
+ap_wakeup_stub:
+    iretq
+
+global read_gdtr
+read_gdtr:
+    sgdt    [rcx]
+    ret
+
+global read_idtr
+read_idtr:
+    sidt    [rcx]
+    ret
+
+global gdt_load
+gdt_load:
+    lgdt    [rcx]
+    ret
+
+global load_cs
+load_cs:
+    push    rcx                 ; selector (low 16 bits are used)
+    lea     rax, [rel .reloaded]
+    push    rax
+    db      0x48, 0xCB          ; retfq -> reload CS
+.reloaded:
+    ret
+
+global load_segments
+load_segments:
+    mov     ax, cx
+    mov     ds, ax
+    mov     es, ax
+    mov     ss, ax
+    mov     fs, ax
+    mov     gs, ax
+    ret
+
+; ---------------------------------------------------------------------------
+; Application-processor start-up trampoline, copied verbatim to physical
+; 0x6000 and entered by a STARTUP IPI with vector 0x06 (0x6000 >> 12).
+;
+; Every address inside the blob is written as
+;       LB + (label - ap_trampoline_start)
+; i.e. an assembly-time constant, because the difference between two labels in
+; the same section is known during assembly.  That is deliberate: a symbol
+; reference would become a link-time relocation pointing at the kernel image,
+; and the copy at 0x6000 would then load a GDTR whose base is a kernel virtual
+; address - the far jump into protected mode faults and the machine resets.
+;
+;   16-bit real mode -> protected mode (code descriptor base 0x6000)
+;                    -> long mode through a far pointer in memory
+;                    -> call the C entry with the AP index in RCX
+;
+; The data fields at the end are filled in by tramp_prepare() before the SIPI.
+; ---------------------------------------------------------------------------
+%define LB 0x6000
+%define OFF(x) ((x) - ap_trampoline_start)
+
+section .aptramp progbits align=16
+global ap_trampoline_start
+global ap_trampoline_end
+
+ap_trampoline_start:
+[bits 16]
+    cli
+    xor     ax, ax
+    mov     ds, ax
+    mov     es, ax
+    mov     ss, ax
+    mov     sp, 0x6000                  ; grows down below the blob
+    lgdt    [LB + OFF(ap_gdtr)]
+    mov     eax, cr0
+    or      eax, 1                      ; PE
+    mov     cr0, eax
+    jmp     0x08:OFF(ap_pm_entry)       ; 32-bit CS has base 0x6000
+
+[bits 32]
+ap_pm_entry:
+    mov     ax, 0x10
+    mov     ds, ax
+    mov     es, ax
+    mov     fs, ax
+    mov     gs, ax
+    mov     ss, ax
+    mov     eax, cr4
+    or      eax, 0x20                   ; PAE
+    mov     cr4, eax
+    mov     eax, [LB + OFF(ap_cr3)]
+    mov     cr3, eax
+    mov     ecx, 0xC0000080             ; EFER
+    rdmsr
+    or      eax, 0x100                  ; LME
+    wrmsr
+    mov     eax, cr0
+    or      eax, 0x80000001             ; PG | PE
+    mov     cr0, eax
+    jmp     far dword [LB + OFF(ap_far64)]
+
+[bits 64]
+ap_lm_entry:
+    mov     ax, 0x10
+    mov     ds, ax
+    mov     es, ax
+    mov     fs, ax
+    mov     gs, ax
+    mov     ss, ax
+    mov     rsp, [LB + OFF(ap_stack)]
+    xor     rbp, rbp
+    mov     rcx, [LB + OFF(ap_index)]
+    mov     rax, [LB + OFF(ap_entry)]
+    call    rax
+.hang:
+    cli
+    hlt
+    jmp     .hang
+
+align 8
+ap_far64:
+    dd      LB + OFF(ap_lm_entry)
+    dw      0x18
+
+align 16
+ap_gdtr:
+    dw      ap_gdt_end - ap_gdt - 1
+    dq      LB + OFF(ap_gdt)
+align 8
+ap_gdt:
+    dq      0x0000000000000000      ; null
+    dq      0x00CF9A006000FFFF      ; 0x08: 32-bit code, base 0x6000, 4 GiB
+    dq      0x00CF92000000FFFF      ; 0x10: data, base 0, 4 GiB
+    dq      0x00AF9A000000FFFF      ; 0x18: 64-bit code, base 0
+ap_gdt_end:
+
+align 8
+global ap_cr3
+global ap_stack
+global ap_entry
+global ap_index
+ap_cr3:     dq 0
+ap_stack:   dq 0
+ap_entry:   dq 0
+ap_index:   dq 0
+ap_trampoline_end:

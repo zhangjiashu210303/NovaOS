@@ -11,6 +11,9 @@ struct InterruptRegs {
 };
 
 void IdtInit();
+// Install a ring-0 interrupt gate for a vector the kernel reserves for itself
+// (used for the inter-processor wake-up IPI).
+void IdtSetVector(u8 vector, u64 handler);
 // Point the INT 0x80 gate's IST1 slot at a dedicated ring0 syscall stack.
 void IdtSetSyscallStack(u64 ist1Top);
 void PicInit();
