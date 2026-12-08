@@ -73,3 +73,51 @@ run-test.bat
 - `VirtualProtect` 仍返回成功，只是加了警告。改成失败会让大量 CRT 初始化路径直接拒绝启动，在没有运行验证的情况下不适合。
 - `CreateWindowEx` 仍返回假句柄，只是加了警告。真正的修法是把它接到 `WmAppCreate`，但那需要把 Win32 消息泵映射到 NovaOS 的 `WM_APP` 回调，属于新子系统。
 - 堆从 bump 改成 free list 后，**任何潜在的 use-after-free 都会从"静默"变成"可见"**。这是修 P0-5 必须承担的风险，也是复测时要重点观察的地方。
+
+## 6. 真正的 IA-32e ring1 / ring2（本轮新增）
+
+不再是 UI 标签或伪实现：内核现在用 `IRETQ` 真正进入 CPL1/CPL2 执行 payload，并通过 `INT 0x80`（DPL=3 的 64-bit interrupt gate）返回 ring0。新增 shell 命令 `ring`，四项实测全部 PASS。
+
+### 6.1 新增/改动文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `kernel/ring.h` / `kernel/ring.cpp` | probe driver：`RingProbe` / `RingSyscall` / `RingHandleFault`；用 `pe_setjmp`/`pe_longjmp` 把外层环的 syscall 返回与故障安全unwrap回 ring0 |
+| `kernel/lowlevel.asm` | `ring_enter`（IRETQ 帧）、`ring_current_cpl`、benign 与 `cli` fault payload |
+| `kernel/isr.asm` | `isr128`（INT 0x80 入口桩） |
+| `kernel/gdt.h` / `kernel/gdt.cpp` | 新增 DPL=1/2 的 64-bit code/data 段选择子；`Tss` 改为 packed 架构布局 |
+| `kernel/idt.h` / `kernel/idt.cpp` | 安装 DPL=3 的 0x80 gate；`set_gate` 支持 dpl/ist；`IdtSetSyscallStack`（可选 IST1） |
+| `kernel/tasking.cpp` | `interrupt_dispatch` 分发 0x80 到 `RingSyscall` |
+| `kernel/shell.cpp` | `ring` 命令与 help 条目 |
+| `build.bat` / `tools/build.sh` / `tools/cross_build.sh` | 编译清单加入 `ring.cpp`/`ring.obj` |
+
+### 6.2 关键 bug：`Tss` 布局错位（已修复）
+
+`struct Tss` 原先 `u32 reserved0` 后跟 `u64 rsp0`，自然对齐会在偏移 0x04 插入 4 字节 padding，使 `rsp0` 落在偏移 0x08、`ist[0]` 落在 0x28。但 IA-32e 硬件按**架构偏移**读 `RSP0`=0x04、`IST1`=0x24。结果是：
+
+- CPU 从 0x04 读到的 8 字节 = `[4B padding=0 | rsp0 低32位]`，拼成非 canonical 地址 `0x71714738_00000000`；
+- payload 执行 `INT 0x80` 从 CPL1→CPL0 时用这个非法栈切换 → `#GP(0)`（error code=0）→ 再切回时仍失败 → `#DF` → triple fault；
+- 现象：只打印 `RING: probe r1 ...` 就死机，handler 从未进入。
+
+修复：`#pragma pack(push,1)` 包裹 `Tss`，使每个字段严格落在架构偏移；同时把 TSS 描述符 access 从 `0xE9`（DPL=3）改为 `0x89`（DPL=0）。packed 修正后 `RSP0` 被正确读为 `r0top`，栈切换成功，`INT 0x80` 正常进入 handler。
+
+### 6.3 QEMU/OVMF 实测结果
+
+```
+CPL1 benign  : entered=yes observed=CPL1 syscall=CPL1  PASS
+CPL1 CLI test : fault vector=13 at CPL1  PASS (#GP, CPL>0 cannot cli)
+CPL2 benign  : entered=yes observed=CPL2 syscall=CPL2  PASS
+CPL2 CLI test : fault vector=13 at CPL2  PASS (#GP, CPL>0 cannot cli)
+```
+
+- 四项全部 PASS，无 triple fault，probe 后 shell 继续存活。
+- benign probe 证明 `IRETQ→CPL1/2` 与 `INT 0x80→R0` 的双向切换是硬件真实完成的（`CS&3` 与内核回显一致）。
+- `cli` fault probe 证明这是**真实硬件特权级**：CPL0-only 指令在 CPL1/2 触发 `#GP(13)`，由 `RingHandleFault` 捕获并 longjmp 回 ring0，不冲击内核。
+
+### 6.4 验证命令
+
+```bash
+bash tools/cross_build.sh                 # 交叉编译
+cp build-cross/BOOTX64.EFI /tmp/nova-esp/EFI/BOOT/BOOTX64.EFI
+# QEMU/OVMF 启动，shell 中输入：ring
+```
