@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "serial.h"
 #include "format.h"
+#include "ring.h"
 
 // Task slots are never reclaimed (a Task* can be held by TaskWait), so the
 // table is sized for a long session: 12 slots ran out after a handful of
@@ -24,6 +25,12 @@ extern "C" u64 interrupt_dispatch(InterruptRegs* regs)
 {
     if (regs->vector < 32) {
         ExceptionHandler(regs);              // does not return
+        return (u64)(usize)regs;
+    }
+    if (regs->vector == 0x80) {
+        // SYS_GETCPL returns to the outer-ring payload; SYS_EXIT/faults
+        // longjmp back to the ring-0 probe driver and do not return here.
+        RingSyscall(regs);
         return (u64)(usize)regs;
     }
     if (regs->vector == 0x20) {

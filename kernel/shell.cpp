@@ -28,6 +28,7 @@
 #include "virtio.h"
 #include "d2d1.h"
 #include "glass.h"
+#include "ring.h"
 #include "ui.h"
 #include "design.h"
 #include "html.h"
@@ -135,6 +136,7 @@ static void cmd_help()
          "  gpu           GPU driver and mode details\n"
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
+         "  ring          IA-32e privilege ring probe (CPL0/1/2)\n"
          "  beep [hz]     play a tone on AC97\n"
          "  run <file>    run a .EXE (PE64) or .CMD script\n"
          "  cmd <file>    run a .CMD/.BAT batch script\n"
@@ -195,6 +197,31 @@ static void cmd_sysinfo()
                (unsigned long long)TimerTicks());
 }
 
+static void cmd_ring()
+{
+    ShellPrint("Current privilege level: CPL%u\n", RingCurrentCpl());
+    ShellPrint("IA-32e: 0xFF ring0 code/data, 0xFA/DPL3, 0xDA/DPL2, 0xBA/DPL1\n");
+    ShellPrint("Switch: IRETQ to outer DPL, INT 0x80 (DPL3) trap gate back to R0\n\n");
+
+    for (int ring = 1; ring <= 2; ++ring) {
+        RingProbeResult benign;
+        RingProbe(ring, false, &benign);
+        ShellPrint("CPL%u benign  : entered=%s observed=CPL%u syscall=CPL%u  %s\n",
+                   ring, benign.entered ? "yes" : "NO ",
+                   benign.observedCpl, benign.syscallCpl,
+                   (benign.entered && benign.syscallOk) ? "PASS" : "FAIL");
+
+        RingProbeResult fault;
+        RingProbe(ring, true, &fault);
+        ShellPrint("CPL%u CLI test : fault vector=%u at CPL%u  %s\n",
+                   ring, fault.faultVector, fault.faultCpl,
+                   fault.isolationOk ? "PASS (#GP, CPL>0 cannot cli)"
+                                     : "FAIL");
+    }
+    ShellPrint("\nA CPL0-only CLI is rejected with #GP inside ring1/2,\n"
+               "proving these are real hardware privilege levels.\n");
+}
+
 static void run_command(const char* line);
 static void run_exec(const char* spec);
 
@@ -233,8 +260,10 @@ static void run_command(const char* line)
         else
             FsList(out, sizeof(out));
         emit(out);
-    } else if (strcmp(cmd, "sysinfo") == 0)
+    }     else if (strcmp(cmd, "sysinfo") == 0)
         cmd_sysinfo();
+    else if (strcmp(cmd, "ring") == 0)
+        cmd_ring();
     else if (strcmp(cmd, "drivers") == 0) {
         char buf[2048];
         DrvInfo(buf, sizeof(buf));
