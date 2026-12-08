@@ -11,6 +11,8 @@ struct InterruptRegs {
 };
 
 void IdtInit();
+// Point the INT 0x80 gate's IST1 slot at a dedicated ring0 syscall stack.
+void IdtSetSyscallStack(u64 ist1Top);
 void PicInit();
 void PicEoi(u8 irq);
 void PitInit(u32 hz);
