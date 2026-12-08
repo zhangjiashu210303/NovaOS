@@ -1,5 +1,6 @@
 #include "idt.h"
 #include "serial.h"
+#include "pe.h"
 
 #pragma pack(push, 1)
 struct IdtGate {
@@ -120,5 +121,11 @@ void ExceptionHandler(InterruptRegs* regs)
                   (void*)regs->r14, (void*)regs->r15);
     if (regs->vector == 14)
         serial_printf("  CR2=%p\n", read_cr2());
+
+    // A loaded program may be able to recover: unwind it and keep the desktop
+    // alive.  Everything else (kernel faults, faults before any program ran)
+    // still halts, because there is no safe state to return to.
+    if (PeHandleFault(regs))
+        return;
     cpu_halt();
 }

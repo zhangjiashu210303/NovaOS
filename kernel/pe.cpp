@@ -24,6 +24,13 @@ static u64 g_jmp[10];
 static int g_exitCode = 0;
 static u64 w_ordinalStub() { return 0; }
 
+// Fault containment.  While a program runs, g_peRunning is set and g_peTask
+// remembers the task that launched it.  A CPU exception then unwinds back to
+// the launcher instead of halting the whole machine.
+static volatile int g_peRunning = 0;
+static Task* g_peTask = nullptr;
+static char g_faultInfo[160];
+
 // Programs call nova_print in small pieces ("ticks: ", the number, "\n").
 // The shell works line-at-a-time, so buffer until a newline arrives.
 static char g_outLine[512];
@@ -318,6 +325,37 @@ struct DllProcessScope {
 };
 
 static char g_exeName[64] = "PROGRAM.EXE";
+
+bool PeHandleFault(InterruptRegs* regs)
+{
+    if (!regs || !g_peRunning)
+        return false;
+    g_peRunning = 0;
+
+    u32 vec = (u32)regs->vector;
+    if (vec == 14)
+        format(g_faultInfo, sizeof(g_faultInfo),
+               "page fault rip=%p cr2=%p", (void*)(usize)regs->rip,
+               (void*)(usize)read_cr2());
+    else
+        format(g_faultInfo, sizeof(g_faultInfo),
+               "exception %u rip=%p err=%p", vec, (void*)(usize)regs->rip,
+               (void*)(usize)regs->error);
+
+    serial_printf("FAULT: '%s' %s\n", g_exeName, g_faultInfo);
+    g_exitCode = -(int)(0x100 + (vec & 0xFF));
+
+    // A fault on a worker thread: retire that task.  Re-scheduling it would
+    // just re-execute the faulting instruction and fault again forever.
+    Task* cur = CurrentTask();
+    if (cur && cur != g_peTask)
+        cur->alive = false;
+
+    // Exception gates clear IF; pe_longjmp only restores GP registers.
+    cpu_sti();
+    pe_longjmp(g_jmp, 2);
+    return true;   // not reached
+}
 
 // ---------------------------------------------------------------------------
 // Native NovaOS API plus the Win32 compatibility layer in win32.cpp.
@@ -668,12 +706,22 @@ int PeRunFile(const char* path)
                (u32)(HeapCapacity() / 1024));
     g_exitCode = 0;
     g_outLen = 0;
+    g_faultInfo[0] = 0;
+    g_peTask = CurrentTask();
     Win32SetHooks(api_write_n, api_exit);
     Win32BeginRun(g_exeName, img);
-    if (pe_setjmp(g_jmp) == 0)
+    g_peRunning = 1;
+    int how = pe_setjmp(g_jmp);
+    if (how == 0)
         entry();
+    g_peRunning = 0;
     if (g_outLen)
         api_flush_line();
-    ShellPrint("run: '%s' returned (code %d)\n", path, g_exitCode);
-    return 0;
+    if (how == 2) {
+        // A CPU exception unwound the program; the machine is still alive.
+        ShellPrint("run: '%s' crashed (%s); terminated\r\n", g_exeName, g_faultInfo);
+    } else {
+        ShellPrint("run: '%s' returned (code %d)\n", g_exeName, g_exitCode);
+    }
+    return how == 2 ? -4 : 0;
 }

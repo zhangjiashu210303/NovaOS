@@ -38,9 +38,9 @@ inline GlassStyle glassDark(int radius = 12)
     s.fillAlpha     = 138;   // 54% — let the backdrop colour breathe through
     s.blur          = 22;
     s.border        = GpuColor(190, 205, 225);
-    s.borderAlpha   = 34;    // low-contrast hairline
+    s.borderAlpha   = 26;    // low-contrast hairline
     s.highlight     = GpuColor(255, 255, 255);
-    s.highlightAlpha= 30;    // barely-there top sheen
+    s.highlightAlpha= 18;    // barely-there top sheen
     s.radius        = radius;
     return s;
 }
@@ -65,9 +65,9 @@ inline GlassStyle glassLight(int radius = 12)
     s.fillAlpha     = 150;
     s.blur          = 22;
     s.border        = GpuColor(255, 255, 255);
-    s.borderAlpha   = 150;
+    s.borderAlpha   = 96;
     s.highlight     = GpuColor(255, 255, 255);
-    s.highlightAlpha= 190;
+    s.highlightAlpha= 120;
     s.radius        = radius;
     return s;
 }
@@ -79,7 +79,7 @@ inline GlassStyle glassCard(bool light, int radius = 10)
     GlassStyle s = light ? glassLight(radius) : glassDark(radius);
     s.blur      = 8;
     s.fillAlpha = light ? (u8)176 : (u8)150;
-    s.borderAlpha = light ? (u8)170 : (u8)44;
+    s.borderAlpha = light ? (u8)110 : (u8)32;
     return s;
 }
 

@@ -656,6 +656,35 @@ static bool g_bootTimeValid = false;
 u64 SystemMemoryBytes() { return g_totalRam; }
 u32 SystemMemoryMb() { return (u32)(g_totalRam >> 20); }
 
+// Civil-date conversion (Howard Hinnant's algorithm).  The previous code did
+// `day = bootDay + secs/86400`, which produced days like "January 32" and
+// never carried the hour overflow into the date.
+static i64 days_from_civil(int y, int m, int d)
+{
+    y -= m <= 2;
+    const i64 era = (y >= 0 ? y : y - 399) / 400;
+    const int yoe = (int)(y - era * 400);
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+static void civil_from_days(i64 z, int* year, int* month, int* day)
+{
+    z += 719468;
+    const i64 era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = (unsigned)(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const i64 y = (i64)yoe + era * 400;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    const unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    const unsigned m = mp + (mp < 10 ? 3 : -9);
+    *year = (int)(y + (m <= 2));
+    *month = (int)m;
+    *day = (int)d;
+}
+
 void SystemClockNow(SystemTime* out)
 {
     if (!out)
@@ -663,17 +692,30 @@ void SystemClockNow(SystemTime* out)
     memset(out, 0, sizeof(*out));
     if (!g_bootTimeValid)
         return;
-    u64 secs = TimerTicks() / 100;
-    int s = g_bootTime.Second + (int)(secs % 60);
-    int m = g_bootTime.Minute + (int)((secs / 60) % 60);
-    int h = g_bootTime.Hour + (int)((secs / 3600) % 24);
-    int day = g_bootTime.Day + (int)(secs / 86400);
-    out->second = s % 60;
-    out->minute = m % 60;
-    out->hour = h % 24;
-    out->month = g_bootTime.Month;
-    out->year = g_bootTime.Year;
-    out->day = day;
+
+    // Convert the boot timestamp to seconds since the Unix epoch, add uptime,
+    // then split it back into a civil date.  This keeps leap years and month
+    // lengths correct and carries seconds/hours/days properly.
+    i64 secs = days_from_civil(g_bootTime.Year, g_bootTime.Month, g_bootTime.Day) * 86400 +
+               (i64)g_bootTime.Hour * 3600 + (i64)g_bootTime.Minute * 60 +
+               (i64)g_bootTime.Second;
+    secs += (i64)(TimerTicks() / 100);
+
+    i64 dayIndex = secs / 86400;
+    i64 rem = secs % 86400;
+    if (rem < 0) {
+        rem += 86400;
+        --dayIndex;
+    }
+
+    int y = 0, m = 0, d = 0;
+    civil_from_days(dayIndex, &y, &m, &d);
+    out->year = y;
+    out->month = m;
+    out->day = d;
+    out->hour = (int)(rem / 3600);
+    out->minute = (int)((rem / 60) % 60);
+    out->second = (int)(rem % 60);
 }
 
 static void memory_map_total(const void* map, UINTN mapSize, UINTN descSize)
@@ -999,10 +1041,19 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
 
     // Reserve physically contiguous memory for the kernel heap before the
     // firmware memory map is frozen.  Identity paging makes V == P.
+    //
+    // AllocateMaxAddress keeps the block below 4 GiB: every place that stores
+    // the heap pointer is 64-bit, but staying low avoids both the PCI MMIO hole
+    // and the 8 GiB end of the identity map.  The range is verified against
+    // PagingPhysLimit() so a 192 MiB request can never land outside it.
     const u64 heapPages = 49152;     // 192 MiB
-    EFI_PHYSICAL_ADDRESS heapPhys = 0;
-    if (gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, heapPages, &heapPhys) != EFI_SUCCESS) {
-        con_print("ERROR: heap allocation failed\r\n");
+    EFI_PHYSICAL_ADDRESS heapPhys = 0xFFFFFFFFULL;
+    if (gBS->AllocatePages(AllocateMaxAddress, EfiLoaderData, heapPages, &heapPhys) != EFI_SUCCESS) {
+        con_print("ERROR: no 192 MiB contiguous region below 4 GiB\r\n");
+        cpu_halt();
+    }
+    if ((u64)heapPhys + heapPages * 4096ULL > PagingPhysLimit()) {
+        con_print("ERROR: heap lies outside the identity-mapped window\r\n");
         cpu_halt();
     }
     serial_printf("Heap: %p + %u KiB\n", heapPhys, (u32)(heapPages * 4));
