@@ -69,6 +69,15 @@ ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
 
+; Software syscall gate from ring 1/2/3 into ring 0.  The IDT entry is a DPL=3
+; trap gate so outer rings can execute INT 0x80.  It reuses isr_common so the
+; full InterruptRegs frame is available to the C++ dispatcher.
+global isr128
+isr128:
+    push    qword 0
+    push    qword 128
+    jmp     isr_common
+
 ; Handler for interrupt vectors we never install (spurious IRQs etc.).
 global isr_unused
 isr_unused:

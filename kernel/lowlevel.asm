@@ -2,6 +2,11 @@ BITS 64
 
 section .text
 
+; Ring probe result slots, written by low-privilege payloads and read by the
+; C++ probe driver.  win64 COFF symbols have no leading underscore.
+extern g_ringObservedCpl
+extern g_ringSyscallRet
+
 ; ---------------------------------------------------------------------------
 ; Port I/O
 ; ---------------------------------------------------------------------------
@@ -469,3 +474,59 @@ stack_call:
     xor     rbx, rbx
     call    rdx
     ud2
+
+; ---------------------------------------------------------------------------
+; Real privilege-ring transitions (IA-32e / long mode).
+; ---------------------------------------------------------------------------
+
+; u64 ring_current_cpl();
+global ring_current_cpl
+ring_current_cpl:
+    mov     ax, cs
+    and     eax, 3
+    ret
+
+; void ring_enter(u64 entry, u64 stack, u16 cs, u16 ss);
+;   rcx = entry RIP, rdx = new RSP, r8 = CS selector (RPL = target ring),
+;   r9  = SS selector (RPL = target ring).
+; Build a synthetic IRETQ frame on the current ring-0 stack and return to an
+; outer privilege level.  IA-32e IRET only requires CS.RPL > CPL and, for a
+; non-conforming code segment, DPL == RPL; CPL 1 and 2 are honoured by the
+; hardware even though most kernels use only 0 and 3.
+global ring_enter
+ring_enter:
+    push    r9                 ; SS
+    push    rdx                ; RSP
+    push    qword 0x2          ; RFLAGS (IF=0, reserved bit 1 set)
+    push    r8                 ; CS
+    push    rcx                ; RIP
+    iretq
+
+; Payload executed at CPL 1/2.  It records CS&3, asks the kernel through the
+; int 0x80 gate to echo the CPL back, then exits via SYS_EXIT (longjmp to R0).
+global ring_probe_payload
+ring_probe_payload:
+    mov     ax, cs
+    and     eax, 3
+    mov     [rel g_ringObservedCpl], eax
+    mov     eax, 1             ; SYS_GETCPL
+    int     0x80
+    mov     [rel g_ringSyscallRet], eax
+    xor     eax, eax           ; SYS_EXIT
+    int     0x80
+    hlt
+    jmp     $-1
+
+; Payload that executes a CPL0-only instruction.  At CPL>0 with IOPL=0 the
+; CLI faults with #GP, which the kernel records before returning to ring 0.
+global ring_fault_payload
+ring_fault_payload:
+    mov     ax, cs
+    and     eax, 3
+    mov     [rel g_ringObservedCpl], eax
+    cli                        ; #GP when CPL > IOPL(0)
+    mov     dword [rel g_ringObservedCpl], 0xEEEEEEEE  ; not reached at CPL>0
+    xor     eax, eax
+    int     0x80
+    hlt
+    jmp     $-1
