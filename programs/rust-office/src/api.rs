@@ -335,6 +335,15 @@ pub fn set_small_font(on: bool) {
     if let Some(f) = api().set_small_font { unsafe { f(on) } }
 }
 
+/// Draw a raster icon (RGBA8888, row-major) sampled from the real WordCraft
+/// SVG icon set.  `size` is the destination square in pixels.
+#[inline(always)]
+pub fn draw_icon(x: i32, y: i32, size: i32, px: &[u32], src_w: i32, src_h: i32) {
+    if let Some(f) = api().draw_icon {
+        unsafe { f(x, y, size, px.as_ptr(), src_w, src_h) }
+    }
+}
+
 /// Raw COM1 write used for bring-up diagnostics; costs nothing and needs no
 /// kernel services, so it works even when the API table is suspect.
 #[inline(always)]

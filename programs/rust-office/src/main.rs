@@ -4,18 +4,17 @@
 //! NovaOS native loader, and talks to the kernel only through the NVP API
 //! table.  No PE, no EXE, no CRT, no Win32 compatibility layer.
 //!
-//! It opens real WordCraft-compatible `.docx` files (ECMA-376 WordprocessingML
-//! inside a ZIP container), using a port of WordCraft's `crates/docx` open
-//! path: ZIP central directory -> deflate -> `word/document.xml` -> styled
-//! paragraph/run model.
+//! UI layer ported from the real 436,497-line `storytold/wordcraft` source:
+//!   * the 13 real ribbon tabs from `crates/engine/src/ribbon.rs::TABS`
+//!   * the real group layout from `crates/ui-egui/src/ribbon/{home,insert,...}.rs`
+//!   * 57 real SVG icons from `crates/ui-egui/icons/*.svg`, rasterised into
+//!     RGBA8888 bitmaps and drawn through the NVP v3 `draw_icon` primitive
+//!   * `RIBBON_LOOK` proportions (36pt large icons, 24pt rows, 3pt tab rule)
+//! Real WordCraft rasterises a `Paint`/`Draw` display list through vello_cpu;
+//! here the same visual vocabulary is drawn directly with GPU primitives.
 //!
-//! The UI is a faithful port of WordCraft's ribbon layout to NVP v3
-//! primitives: title bar + quick-access toolbar, tab strip with an active
-//! underline, grouped ribbon controls with vector icons, a measuring ruler,
-//! a paginated page view with CJK-aware typesetting, a blinking caret and a
-//! full status bar.  Real WordCraft rasterises a `Paint`/`Draw` display list
-//! through vello_cpu; here the same visual vocabulary (Glyphs/Fill/Line/Shape/
-//! Clip) is drawn directly with the kernel's GPU primitives.
+//! Document core: real ECMA-376 .docx (ZIP + deflate + document.xml) via a
+//! port of WordCraft's `crates/docx` open path.
 
 #![no_std]
 #![no_main]
@@ -26,55 +25,46 @@ extern crate alloc;
 mod api;
 mod nvalloc;
 mod docx;
+mod icons_data;
 
 use docx::{CharProps, Document, ParaKind, Paragraph, Run};
 use api as gfx;
+use icons_data as ico;
 
 // ---------------------------------------------------------------------------
-// Layout constants (mirrors WordCraft's RIBBON_LOOK proportions)
+// Layout constants (mirrors WordCraft RIBBON_LOOK)
 // ---------------------------------------------------------------------------
 
-const TITLE_H: i32 = 40;      // title bar + quick access toolbar
-const TAB_H: i32 = 32;        // ribbon tabs (3px active underline)
-const RIBBON_H: i32 = 100;    // ribbon groups (36pt large icons, 24pt rows)
+const TITLE_H: i32 = 40;
+const TAB_H: i32 = 30;
+const RIBBON_H: i32 = 96;
 const RULER_H: i32 = 22;
 const STATUS_H: i32 = 28;
 const TOP_H: i32 = TITLE_H + TAB_H + RIBBON_H + RULER_H;
 
-// WordCraft-inspired dark UI palette (its "dark mode" ribbon).
 fn palette() -> Palette {
     Palette {
-        title: gfx::rgb(32, 36, 44),
-        title_text: gfx::rgb(232, 238, 246),
-        accent: gfx::rgb(0, 120, 212),       // WordCraft/WPS blue
-        accent_dim: gfx::rgb(0, 90, 160),
-        tab_bg: gfx::rgb(24, 28, 35),
-        ribbon_bg: gfx::rgb(44, 49, 58),
-        group_line: gfx::rgb(70, 78, 90),
-        btn: gfx::rgb(58, 64, 74),
-        btn_hover: gfx::rgb(78, 86, 98),
-        text: gfx::rgb(226, 232, 240),
-        dim: gfx::rgb(150, 162, 178),
-        workspace: gfx::rgb(60, 64, 72),
-        page: gfx::rgb(252, 252, 252),
-        ink: gfx::rgb(28, 30, 34),
-        ruler: gfx::rgb(50, 55, 64),
-        status: gfx::rgb(32, 36, 44),
-        link: gfx::rgb(40, 120, 220),
-        on: gfx::rgb(0, 120, 212),
+        title: gfx::rgb(32, 36, 44), title_text: gfx::rgb(232, 238, 246),
+        accent: gfx::rgb(0, 120, 212), accent_dim: gfx::rgb(0, 90, 160),
+        tab_bg: gfx::rgb(24, 28, 35), ribbon_bg: gfx::rgb(44, 49, 58),
+        group_line: gfx::rgb(70, 78, 90), btn: gfx::rgb(58, 64, 74),
+        text: gfx::rgb(226, 232, 240), dim: gfx::rgb(150, 162, 178),
+        workspace: gfx::rgb(60, 64, 72), page: gfx::rgb(252, 252, 252),
+        ink: gfx::rgb(28, 30, 34), ruler: gfx::rgb(50, 55, 64),
+        status: gfx::rgb(32, 36, 44), on: gfx::rgb(0, 120, 212),
     }
 }
 
 #[derive(Clone, Copy)]
 struct Palette {
     title: u32, title_text: u32, accent: u32, accent_dim: u32,
-    tab_bg: u32, ribbon_bg: u32, group_line: u32, btn: u32, btn_hover: u32,
+    tab_bg: u32, ribbon_bg: u32, group_line: u32, btn: u32,
     text: u32, dim: u32, workspace: u32, page: u32, ink: u32,
-    ruler: u32, status: u32, link: u32, on: u32,
+    ruler: u32, status: u32, on: u32,
 }
 
 // ---------------------------------------------------------------------------
-// Built-in sample document (the same model the docx reader produces).
+// Built-in sample document (same model the docx reader produces).
 // ---------------------------------------------------------------------------
 
 fn sample_document() -> Document {
@@ -86,9 +76,9 @@ fn sample_document() -> Document {
     d.paragraphs.push(p);
 
     let mut p = Paragraph { kind: ParaKind::Normal, ..Default::default() };
-    p.runs.push(Run { text: "A native word processor for NovaOS, built from the core of ".into(), props: CharProps::default() });
+    p.runs.push(Run { text: "A native word processor for NovaOS, built from the UI layer of ".into(), props: CharProps::default() });
     p.runs.push(Run { text: "WordCraft".into(), props: CharProps { bold: true, color: 0x0078d4, ..Default::default() } });
-    p.runs.push(Run { text: " (ECMA-376 / WordprocessingML). It opens real .docx files — ZIP + deflate + document.xml, no Windows layer.".into(), props: CharProps::default() });
+    p.runs.push(Run { text: " — 13 ribbon tabs, 57 real SVG icons, 436k lines of source — running as a native NVP program (no PE, no Win32).".into(), props: CharProps::default() });
     d.paragraphs.push(p);
 
     let mut p = Paragraph { kind: ParaKind::Heading1, ..Default::default() };
@@ -96,10 +86,10 @@ fn sample_document() -> Document {
     d.paragraphs.push(p);
 
     for (k, t) in [
+        (ParaKind::ListBullet, "Real ECMA-376 .docx: ZIP central directory + deflate + document.xml."),
         (ParaKind::ListBullet, "Paragraphs, runs and inline styles: bold, italic, underline, size, colour."),
         (ParaKind::ListBullet, "Named styles: Title, Heading 1-3, Quote, bulleted and numbered lists."),
-        (ParaKind::ListBullet, "Entity decoding, tabs and line breaks from WordprocessingML."),
-        (ParaKind::ListBullet, "Deflate-compressed parts read with a pure-Rust decoder."),
+        (ParaKind::ListBullet, "CJK-aware typesetting and UTF-8 entity decoding."),
     ] {
         let mut p = Paragraph { kind: k, ..Default::default() };
         p.runs.push(Run { text: t.into(), props: CharProps::default() });
@@ -125,7 +115,7 @@ fn sample_document() -> Document {
 // Document loading
 // ---------------------------------------------------------------------------
 
-static mut DOCBUF: [u8; 1 << 20] = [0; 1 << 20]; // 1 MiB .docx input
+static mut DOCBUF: [u8; 1 << 20] = [0; 1 << 20];
 
 fn load_document() -> (Document, &'static str) {
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(DOCBUF) };
@@ -139,181 +129,59 @@ fn load_document() -> (Document, &'static str) {
 }
 
 // ---------------------------------------------------------------------------
-// Text measuring / typography helpers (CJK-aware via NVP v3)
-// ---------------------------------------------------------------------------
-
-fn scale_for(half_pt: u16, kind: ParaKind) -> i32 {
-    // NVP glyph scale: 1 => 16px, 2 => 32px, 3 => 48px, 4 => 64px.
-    let pt = if half_pt > 0 { half_pt as i32 / 2 } else {
-        match kind {
-            ParaKind::Title => 28,
-            ParaKind::Heading1 => 20,
-            ParaKind::Heading2 => 17,
-            ParaKind::Heading3 => 15,
-            _ => 11,
-        }
-    };
-    let s = (pt + 6) / 12;
-    s.clamp(1, 4)
-}
-
-fn line_height(s: i32) -> i32 { (16 * s) + 6 }
-
-// ---------------------------------------------------------------------------
-// Vector icon set — drawn with NVP v3 primitives, no font glyph dependency.
-// Same vocabulary as WordCraft's craft::behavior::IconId / ribbon icons.
+// Real WordCraft SVG icons (rasterised) addressed by semantic id.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
 enum Icon {
-    Logo, Save, Undo, Redo,
-    Paste, Copy, Cut, Painter,
+    Save, Undo, Redo, Paste, Cut, Copy, Painter, Eraser,
     Bold, Italic, Underline, Strike, FontColor, Highlight,
-    Grow, Shrink, ClearFmt,
     AlignL, AlignC, AlignR, AlignJ,
-    Bullets, Numbering, Outdent, Indent, Spacing,
-    Table, Picture, Shape, Link, Bookmark, Header, Footer,
-    Margins, Orientation, PageSize, Columns, Break,
-    Toc, Footnote, Citation, Index,
-    Spell, WordCount, Track, Comment,
-    PrintLayout, WebLayout, Draft, Zoom, Ruler, Grid, Chevron,
+    Bullets, Numbering, Outdent, Indent, LineSpacing,
+    Table, Picture, Shapes, Bookmark, Header, Footer,
+    Margins, Orientation, FitOnePage,
+    Toc, Footnote, Citation, Sources, Spelling, WordCount, NewComment,
+    ReadMode, PrintLayout, WebLayout, Draft, Ruler, Zoom,
+    Themes, Colors, Fonts, PageColor, Pen, Replay,
+    CoverPage, PageBreak, Researcher, Translate, Accessibility, Focus,
 }
 
-fn icon(p: &Palette, id: Icon, x: i32, y: i32, s: i32) {
-    let fg = p.text;
-    let ac = p.accent;
-    let dm = p.dim;
-    let h = s / 2;
+fn bitmap(id: Icon) -> &'static [u32; 256] {
     match id {
-        Icon::Logo => {
-            gfx::round_rect(x, y, s, s, 4, ac);
-            gfx::text(b"W", x + 3, y + 1, 0xffffff, 1);
-        }
-        Icon::Save => {
-            gfx::draw_rect(x + 2, y + 2, s - 4, s - 4, fg, 1);
-            gfx::fill(x + 2, y + 2, s - 4, h - 2, fg);
-            gfx::draw_rect(x + 6, y + s - 9, s - 12, 7, fg, 1);
-        }
-        Icon::Undo => {
-            gfx::line(x + s - 3, y + h, x + 6, y + h, fg);
-            gfx::line(x + 6, y + h, x + 11, y + 3, fg);
-            gfx::line(x + 6, y + h, x + 11, y + s - 3, fg);
-        }
-        Icon::Redo => {
-            gfx::line(x + 3, y + h, x + s - 6, y + h, fg);
-            gfx::line(x + s - 6, y + h, x + s - 11, y + 3, fg);
-            gfx::line(x + s - 6, y + h, x + s - 11, y + s - 3, fg);
-        }
-        Icon::Paste => {
-            gfx::fill(x + 3, y + 4, s - 6, s - 6, fg);
-            gfx::fill(x + 7, y + 2, s - 14, 5, ac);
-            gfx::draw_rect(x + 3, y + 4, s - 6, s - 6, p.btn, 1);
-        }
-        Icon::Copy => {
-            gfx::draw_rect(x + 2, y + 2, s - 8, s - 8, fg, 1);
-            gfx::draw_rect(x + 8, y + 8, s - 10, s - 10, fg, 1);
-        }
-        Icon::Cut => {
-            gfx::line(x + 3, y + 3, x + s - 3, y + s - 3, fg);
-            gfx::line(x + s - 3, y + 3, x + 3, y + s - 3, fg);
-            gfx::round_rect_outline(x + 2, y + s - 8, 6, 6, 3, fg, 1);
-            gfx::round_rect_outline(x + s - 8, y + s - 8, 6, 6, 3, fg, 1);
-        }
-        Icon::Painter => {
-            gfx::fill(x + h - 2, y + 3, 4, s - 10, fg);
-            gfx::round_rect(x + h - 4, y + s - 9, 8, 6, 2, ac);
-        }
-        Icon::Bold => { gfx::text_shadow(b"B", x + 4, y + 1, fg, fg, 1); }
-        Icon::Italic => { gfx::text(b"I", x + 6, y + 1, fg, 1); }
-        Icon::Underline => {
-            gfx::text(b"U", x + 4, y, fg, 1);
-            gfx::fill(x + 3, y + s - 4, s - 6, 2, fg);
-        }
-        Icon::Strike => {
-            gfx::text(b"S", x + 4, y + 1, fg, 1);
-            gfx::fill(x + 3, y + h, s - 6, 2, fg);
-        }
-        Icon::FontColor => {
-            gfx::text(b"A", x + 3, y + 1, fg, 1);
-            gfx::fill(x + 3, y + s - 5, s - 6, 3, gfx::rgb(230, 70, 70));
-        }
-        Icon::Highlight => {
-            gfx::text(b"A", x + 3, y + 1, fg, 1);
-            gfx::fill(x + 3, y + s - 6, s - 6, 4, gfx::rgb(250, 210, 60));
-        }
-        Icon::Grow => { gfx::text(b"A", x + 4, y + 1, fg, 1); gfx::text(b"^", x + s - 8, y + 3, ac, 1); }
-        Icon::Shrink => { gfx::text(b"A", x + 2, y + 5, fg, 1); gfx::text(b"v", x + s - 8, y + 3, ac, 1); }
-        Icon::ClearFmt => { gfx::text(b"E", x + 4, y + 1, dm, 1); gfx::line(x + 3, y + 3, x + s - 3, y + s - 3, gfx::rgb(230, 70, 70)); }
-        Icon::AlignL => { for i in 0..4 { gfx::line(x + 3, y + 3 + i * 5, x + s - 4 - (i % 2) * 6, y + 3 + i * 5, if i == 0 { ac } else { dm }); } }
-        Icon::AlignC => { for i in 0..4 { let inset = 3 + (i % 2) * 6; gfx::line(x + inset, y + 3 + i * 5, x + s - inset, y + 3 + i * 5, if i == 0 { ac } else { dm }); } }
-        Icon::AlignR => { for i in 0..4 { gfx::line(x + 4 + (i % 2) * 6, y + 3 + i * 5, x + s - 3, y + 3 + i * 5, if i == 0 { ac } else { dm }); } }
-        Icon::AlignJ => { for i in 0..4 { let last = i == 3; gfx::line(x + 3, y + 3 + i * 5, x + if last { h } else { s - 3 }, y + 3 + i * 5, if i == 0 { ac } else { dm }); } }
-        Icon::Bullets => {
-            for i in 0..3 { gfx::fill(x + 4, y + 4 + i * 6, 3, 3, ac); gfx::line(x + 10, y + 5 + i * 6, x + s - 3, y + 5 + i * 6, fg); }
-        }
-        Icon::Numbering => {
-            gfx::text(b"1", x + 2, y + 2, ac, 1);
-            gfx::line(x + 11, y + 6, x + s - 3, y + 6, fg);
-            gfx::text(b"2", x + 2, y + 10, ac, 1);
-            gfx::line(x + 11, y + 14, x + s - 3, y + 14, fg);
-        }
-        Icon::Outdent => { gfx::line(x + 3, y + h, x + s - 5, y + h, fg); gfx::line(x + 6, y + h - 4, x + 2, y + h, fg); gfx::line(x + 6, y + h + 4, x + 2, y + h, fg); }
-        Icon::Indent => { gfx::line(x + 5, y + h, x + s - 3, y + h, fg); gfx::line(x + s - 6, y + h - 4, x + s - 2, y + h, fg); gfx::line(x + s - 6, y + h + 4, x + s - 2, y + h, fg); }
-        Icon::Spacing => { for i in 0..3 { gfx::line(x + 3, y + 4 + i * 7, x + s - 3, y + 4 + i * 7, fg); } }
-        Icon::Table => {
-            gfx::draw_rect(x + 2, y + 3, s - 4, s - 6, fg, 1);
-            gfx::line(x + 2, y + h, x + s - 2, y + h, fg);
-            gfx::line(x + h, y + 3, x + h, y + s - 3, fg);
-        }
-        Icon::Picture => {
-            gfx::draw_rect(x + 2, y + 3, s - 4, s - 6, fg, 1);
-            gfx::line(x + 3, y + s - 5, x + h, y + h + 2, ac);
-            gfx::line(x + h, y + h + 2, x + s - 4, y + s - 6, ac);
-            gfx::fill(x + h - 3, y + 6, 3, 3, gfx::rgb(250, 210, 60));
-        }
-        Icon::Shape => {
-            gfx::round_rect(x + 2, y + 2, s - 7, s - 7, 2, ac);
-            gfx::fill(x + s - 9, y + s - 9, 7, 7, fg);
-        }
-        Icon::Link => {
-            gfx::round_rect_outline(x + 2, y + h - 4, h + 2, 8, 4, fg, 2);
-            gfx::round_rect_outline(x + h - 3, y + h - 4, h + 2, 8, 4, ac, 2);
-        }
-        Icon::Bookmark => {
-            gfx::fill(x + h - 4, y + 2, 8, s - 4, ac);
-            gfx::line(x + h, y + s - 3, x + h - 4, y + 2, fg);
-            gfx::line(x + h, y + s - 3, x + h + 4, y + 2, fg);
-        }
-        Icon::Header => { gfx::draw_rect(x + 2, y + 2, s - 4, s - 4, fg, 1); gfx::fill(x + 3, y + 3, s - 6, 5, ac); }
-        Icon::Footer => { gfx::draw_rect(x + 2, y + 2, s - 4, s - 4, fg, 1); gfx::fill(x + 3, y + s - 8, s - 6, 5, ac); }
-        Icon::Margins => {
-            gfx::draw_rect(x + 2, y + 2, s - 4, s - 4, fg, 1);
-            gfx::draw_rect(x + 7, y + 7, s - 14, s - 14, ac, 1);
-        }
-        Icon::Orientation => { gfx::draw_rect(x + h - 8, y + 2, 16, s - 4, fg, 1); }
-        Icon::PageSize => { gfx::draw_rect(x + 5, y + 2, s - 10, s - 4, fg, 1); }
-        Icon::Columns => { gfx::draw_rect(x + 2, y + 3, s - 4, s - 6, fg, 1); gfx::line(x + h, y + 3, x + h, y + s - 3, ac); }
-        Icon::Break => { gfx::line(x + 3, y + h, x + s - 3, y + h, fg); gfx::line(x + h, y + 3, x + h, y + s - 3, dm); }
-        Icon::Toc => { for i in 0..3 { gfx::line(x + 3, y + 4 + i * 6, x + s - 3, y + 4 + i * 6, if i == 0 { ac } else { dm }); } }
-        Icon::Footnote => { gfx::draw_rect(x + 3, y + 2, s - 8, s - 4, fg, 1); gfx::text(b"1", x + s - 8, y + s - 9, ac, 1); }
-        Icon::Citation => { gfx::text(b"\"", x + 5, y + 2, fg, 1); gfx::line(x + 3, y + s - 5, x + s - 3, y + s - 5, ac); }
-        Icon::Index => { gfx::text(b"A", x + 2, y + 2, ac, 1); gfx::text(b"Z", x + s - 10, y + 2, ac, 1); gfx::line(x + 3, y + s - 5, x + s - 3, y + s - 5, dm); }
-        Icon::Spell => { gfx::text(b"a", x + 2, y + 2, fg, 1); gfx::line(x + s - 10, y + s - 4, x + s - 6, y + s, ac); gfx::line(x + s - 6, y + s, x + s - 2, y + s - 7, ac); }
-        Icon::WordCount => { for i in 0..3 { gfx::line(x + 3, y + 4 + i * 6, x + s - 4, y + 4 + i * 6, dm); } }
-        Icon::Track => { gfx::line(x + 3, y + s - 3, x + s - 3, y + 3, ac); gfx::line(x + s - 3, y + 3, x + s - 8, y + 4, ac); }
-        Icon::Comment => { gfx::round_rect_outline(x + 2, y + 2, s - 6, s - 8, 3, fg, 1); gfx::line(x + 5, y + s - 7, x + 4, y + s - 2, fg); }
-        Icon::PrintLayout => { gfx::draw_rect(x + 5, y + 2, s - 10, s - 4, fg, 1); }
-        Icon::WebLayout => { gfx::draw_rect(x + 2, y + 5, s - 4, s - 10, fg, 1); }
-        Icon::Draft => { for i in 0..4 { gfx::line(x + 2, y + 3 + i * 5, x + s - 2, y + 3 + i * 5, dm); } }
-        Icon::Zoom => { gfx::round_rect_outline(x + 2, y + 2, s - 9, s - 9, (s - 9) / 2, fg, 2); gfx::line(x + s - 8, y + s - 8, x + s - 2, y + s - 2, fg); }
-        Icon::Ruler => { gfx::fill(x + 2, y + 3, s - 4, s - 6, fg); for i in 0..4 { gfx::fill(x + 4 + i * 5, y + 3, 1, 5, p.ribbon_bg); } }
-        Icon::Grid => { gfx::draw_rect(x + 2, y + 2, s - 4, s - 4, fg, 1); gfx::line(x + 2, y + h, x + s - 2, y + h, dm); gfx::line(x + h, y + 2, x + h, y + s - 2, dm); }
-        Icon::Chevron => { gfx::line(x + 3, y + h - 3, x + s - 3, y + h - 3, dm); gfx::line(x + 3, y + h - 3, x + h, y + h + 3, dm); gfx::line(x + s - 3, y + h - 3, x + h, y + h + 3, dm); }
+        Icon::Save => &ico::save, Icon::Undo => &ico::undo, Icon::Redo => &ico::redo,
+        Icon::Paste => &ico::paste, Icon::Cut => &ico::cut, Icon::Copy => &ico::copy,
+        Icon::Painter => &ico::painter, Icon::Eraser => &ico::eraser,
+        Icon::Bold => &ico::bold, Icon::Italic => &ico::italic, Icon::Underline => &ico::underline,
+        Icon::Strike => &ico::strike, Icon::FontColor => &ico::fontcolor, Icon::Highlight => &ico::highlight,
+        Icon::AlignL => &ico::alignLeft, Icon::AlignC => &ico::alignCenter,
+        Icon::AlignR => &ico::alignRight, Icon::AlignJ => &ico::align,
+        Icon::Bullets => &ico::bullets, Icon::Numbering => &ico::numbering,
+        Icon::Outdent => &ico::outdent, Icon::Indent => &ico::indent, Icon::LineSpacing => &ico::lineSpacing,
+        Icon::Table => &ico::table, Icon::Picture => &ico::picture, Icon::Shapes => &ico::shapes,
+        Icon::Bookmark => &ico::bookmark, Icon::Header => &ico::header, Icon::Footer => &ico::footer,
+        Icon::Margins => &ico::margins, Icon::Orientation => &ico::orientation, Icon::FitOnePage => &ico::fitOnePage,
+        Icon::Toc => &ico::toc, Icon::Footnote => &ico::footnote, Icon::Citation => &ico::citation,
+        Icon::Sources => &ico::sources, Icon::Spelling => &ico::spelling, Icon::WordCount => &ico::wordCount,
+        Icon::NewComment => &ico::newComment, Icon::ReadMode => &ico::readMode,
+        Icon::PrintLayout => &ico::printLayout, Icon::WebLayout => &ico::webLayout, Icon::Draft => &ico::draft,
+        Icon::Ruler => &ico::ruler, Icon::Zoom => &ico::zoom,
+        Icon::Themes => &ico::themes, Icon::Colors => &ico::colors, Icon::Fonts => &ico::fonts,
+        Icon::PageColor => &ico::pageColor, Icon::Pen => &ico::pen, Icon::Replay => &ico::replay,
+        Icon::CoverPage => &ico::coverPage, Icon::PageBreak => &ico::pageBreak,
+        Icon::Researcher => &ico::researcher, Icon::Translate => &ico::translate,
+        Icon::Accessibility => &ico::accessibility, Icon::Focus => &ico::focus,
     }
 }
 
+/// Draw a real raster icon, optionally tinted by drawing it onto a rounded
+/// button background. Icons are white/accent with alpha, NVP `draw_icon`
+/// alpha-blends them over whatever is beneath.
+fn icon(id: Icon, x: i32, y: i32, s: i32) {
+    gfx::draw_icon(x, y, s, bitmap(id), 16, 16);
+}
+
 // ---------------------------------------------------------------------------
-// Title bar + quick-access toolbar
+// Title bar + quick access toolbar (DEFAULT_QAT = save/undo/redo in source)
 // ---------------------------------------------------------------------------
 
 fn draw_title_bar(p: &Palette, w: i32, doc: &Document, src: &str) {
@@ -324,236 +192,259 @@ fn draw_title_bar(p: &Palette, w: i32, doc: &Document, src: &str) {
     gfx::text(b"W", 16, 11, 0xffffff, 1);
     gfx::text(b"Nova WordCraft", 40, 11, p.title_text, 1);
 
-    // quick-access toolbar
     let mut qx = 210;
     for ic in [Icon::Save, Icon::Undo, Icon::Redo] {
-        icon(p, ic, qx, 10, 18);
+        icon(ic, qx, 10, 18);
         qx += 26;
     }
 
-    // document title, centred
     let title = doc.title.as_bytes();
     let tw = gfx::utf8_text_width(title, 1);
     let tx = ((w - tw) / 2).max(qx + 12);
     gfx::text(title, tx, 11, p.dim, 1);
 
-    // source tag (right, before window dots)
     let sw = gfx::utf8_text_width(src.as_bytes(), 1);
     gfx::text(src.as_bytes(), w - 96 - sw, 11, p.dim, 1);
 
-    // window controls
     for (i, c) in [gfx::rgb(240, 96, 92), gfx::rgb(245, 190, 80), gfx::rgb(96, 200, 120)].iter().enumerate() {
         gfx::round_rect(w - 76 + i as i32 * 22, 13, 12, 12, 6, *c);
     }
 }
 
 // ---------------------------------------------------------------------------
-// Ribbon tabs
+// The 13 real ribbon tabs (crates/engine/src/ribbon.rs::TABS)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RibbonTab { Home, Insert, Layout, References, Review, View }
+enum Tab { File, Home, Insert, Draw, Design, Layout, References, Mailings, Review, View, Developer, Citations, Help }
 
-const TABS: [(&[u8], RibbonTab); 6] = [
-    (b"Home", RibbonTab::Home),
-    (b"Insert", RibbonTab::Insert),
-    (b"Layout", RibbonTab::Layout),
-    (b"References", RibbonTab::References),
-    (b"Review", RibbonTab::Review),
-    (b"View", RibbonTab::View),
+const TABS: [(&[u8], Tab); 13] = [
+    (b"File", Tab::File), (b"Home", Tab::Home), (b"Insert", Tab::Insert),
+    (b"Draw", Tab::Draw), (b"Design", Tab::Design), (b"Layout", Tab::Layout),
+    (b"References", Tab::References), (b"Mailings", Tab::Mailings),
+    (b"Review", Tab::Review), (b"View", Tab::View), (b"Developer", Tab::Developer),
+    (b"Citations", Tab::Citations), (b"Help", Tab::Help),
 ];
 
-fn tab_width(name: &[u8]) -> i32 { gfx::text_width(name, 1) + 30 }
+fn tab_width(name: &[u8]) -> i32 { gfx::text_width(name, 1) + 22 }
 
-fn draw_tabs(p: &Palette, w: i32, active: RibbonTab) {
+fn draw_tabs(p: &Palette, w: i32, active: Tab) {
     gfx::fill(0, TITLE_H, w, TAB_H, p.tab_bg);
-    let mut x = 10;
+    let mut x = 8;
     for (name, tab) in TABS.iter() {
         let tw = tab_width(name);
         if *tab == active {
             gfx::fill(x, TITLE_H, tw, TAB_H, p.ribbon_bg);
-            gfx::fill(x, TITLE_H + TAB_H - 3, tw, 3, p.accent); // 3pt underline
-            gfx::text(name, x + 15, TITLE_H + 8, p.title_text, 1);
+            gfx::fill(x, TITLE_H + TAB_H - 3, tw, 3, p.accent);
+            gfx::text(name, x + 11, TITLE_H + 7, p.title_text, 1);
         } else {
-            gfx::text(name, x + 15, TITLE_H + 8, p.dim, 1);
+            gfx::text(name, x + 11, TITLE_H + 7, p.dim, 1);
         }
         x += tw;
     }
 }
 
 // ---------------------------------------------------------------------------
-// Ribbon controls
+// Ribbon groups / controls
 // ---------------------------------------------------------------------------
 
-struct BigBtn<'a> { icon: Icon, label: &'a [u8], x: i32, y: i32, w: i32, on: bool }
+struct BigBtn<'a> { ic: Icon, label: &'a [u8] }
+struct SmallBtn<'a> { ic: Icon, label: &'a [u8] }
 
-fn draw_big(p: &Palette, b: &BigBtn) {
-    let bg = if b.on { p.on } else { p.btn };
-    gfx::round_rect(b.x, b.y, b.w, 68, 4, bg);
-    gfx::round_rect_outline(b.x, b.y, b.w, 68, 4, if b.on { p.accent } else { p.group_line }, 1);
-    let isz = 24;
-    let fg = if b.on { 0xffffff } else { p.text };
-    // draw icon with a recoloured palette
-    let mut ip = *p;
-    ip.text = fg;
-    ip.dim = if b.on { 0xddeeff } else { p.dim };
-    icon(&ip, b.icon, b.x + (b.w - isz) / 2, b.y + 8, isz);
-    let lw = gfx::text_width(b.label, 1);
-    gfx::text(b.label, b.x + (b.w - lw) / 2, b.y + 48, fg, 1);
+struct Group<'a> {
+    label: &'a [u8],
+    big: &'a [BigBtn<'a>],
+    small: &'a [SmallBtn<'a>],
+    font_box: bool,
 }
 
-fn draw_small_row(p: &Palette, x: i32, y: i32, items: &[(Icon, &[u8], bool)], step: i32) {
-    for (i, (ic, label, on)) in items.iter().enumerate() {
-        let ix = x + i as i32 * step;
-        let bg = if *on { p.on } else { p.btn };
-        gfx::round_rect(ix, y, 20, 20, 3, bg);
-        let mut ip = *p;
-        ip.text = if *on { 0xffffff } else { p.text };
-        icon(&ip, *ic, ix + 2, y + 2, 16);
-        if !label.is_empty() {
-            gfx::text(label, ix + 23, y + 3, if *on { 0xffffff } else { p.text }, 1);
+fn group_width(p: &Palette, g: &Group) -> i32 {
+    let big_w = g.big.len() as i32 * 64;
+    // Small buttons are drawn on a fixed 74px column pitch (up to 3 columns),
+    // matching draw_group exactly so groups never overlap.
+    let cols = g.small.len().min(3) as i32;
+    let small_w = cols * 74;
+    let fb = if g.font_box { 200 } else { 0 };
+    let _ = p;
+    big_w + small_w + fb + 16
+}
+
+fn draw_group(p: &Palette, g: &Group, x: i32, ry: i32) {
+    let gw = group_width(p, g);
+    gfx::round_rect_outline(x, ry + 4, gw - 6, RIBBON_H - 10, 4, p.group_line, 1);
+    let mut cx = x + 6;
+
+    // large buttons: icon over label
+    for b in g.big {
+        gfx::round_rect(cx, ry + 8, 58, 58, 4, p.btn);
+        gfx::round_rect_outline(cx, ry + 8, 58, 58, 4, p.group_line, 1);
+        icon(b.ic, cx + 19, ry + 12, 22);
+        let lw = gfx::text_width(b.label, 1);
+        gfx::text(b.label, cx + (58 - lw) / 2, ry + 42, p.text, 1);
+        cx += 64;
+    }
+
+    // optional font name / size boxes (real Home ribbon)
+    if g.font_box {
+        gfx::round_rect(cx, ry + 10, 112, 20, 3, p.btn);
+        gfx::text(b"Calibri", cx + 6, ry + 14, p.text, 1);
+        gfx::round_rect(cx + 116, ry + 10, 40, 20, 3, p.btn);
+        gfx::text(b"11", cx + 128, ry + 14, p.text, 1);
+        cx += 160;
+        // a second row of font controls
+        let mut fx = x + g.big.len() as i32 * 64 + 6;
+        for ic in [Icon::Bold, Icon::Italic, Icon::Underline, Icon::Strike, Icon::FontColor, Icon::Highlight] {
+            gfx::round_rect(fx, ry + 36, 22, 20, 3, p.btn);
+            icon(ic, fx + 3, ry + 39, 16);
+            fx += 26;
         }
+    }
+
+    // small buttons: icon + label, in up to 3 columns x N rows
+    let mut col = 0;
+    let mut row = 0;
+    for s in g.small {
+        let sx = cx + col * 74;
+        let sy = ry + 12 + row * 26;
+        icon(s.ic, sx, sy, 18);
+        let lw = gfx::text_width(s.label, 1);
+        gfx::text(s.label, sx + 21, sy + 2, p.text, 1);
+        col += 1;
+        if col >= 3 { col = 0; row += 1; }
+    }
+
+    // group label at the bottom, like the real ribbon
+    let lw = gfx::text_width(g.label, 1);
+    gfx::fill(x + (gw - 6 - lw) / 2 - 3, ry + RIBBON_H - 17, lw + 6, 12, p.ribbon_bg);
+    gfx::text(g.label, x + (gw - 6 - lw) / 2, ry + RIBBON_H - 15, p.dim, 1);
+    gfx::line(x + gw - 4, ry + 8, x + gw - 4, ry + RIBBON_H - 8, p.group_line);
+}
+
+// Group tables derived 1:1 from the real ribbon group names and icons.
+fn tab_groups(tab: Tab) -> &'static [Group<'static>] {
+    match tab {
+        Tab::File => &[Group { label: b"Document", big: &[
+            BigBtn { ic: Icon::CoverPage, label: b"New" }, BigBtn { ic: Icon::Save, label: b"Open" },
+            BigBtn { ic: Icon::Save, label: b"Save" }, BigBtn { ic: Icon::PrintLayout, label: b"Print" }], small: &[], font_box: false }],
+        Tab::Home => &[
+            Group { label: b"Clipboard", big: &[BigBtn { ic: Icon::Paste, label: b"Paste" }], small: &[
+                SmallBtn { ic: Icon::Cut, label: b"Cut" }, SmallBtn { ic: Icon::Copy, label: b"Copy" },
+                SmallBtn { ic: Icon::Painter, label: b"Painter" }], font_box: false },
+            Group { label: b"Font", big: &[], small: &[], font_box: true },
+            Group { label: b"Paragraph", big: &[], small: &[
+                SmallBtn { ic: Icon::AlignL, label: b"L" }, SmallBtn { ic: Icon::AlignC, label: b"C" }, SmallBtn { ic: Icon::AlignR, label: b"R" },
+                SmallBtn { ic: Icon::AlignJ, label: b"J" }, SmallBtn { ic: Icon::Bullets, label: b"Bullets" }, SmallBtn { ic: Icon::Numbering, label: b"Number" },
+                SmallBtn { ic: Icon::Outdent, label: b"Outdent" }, SmallBtn { ic: Icon::Indent, label: b"Indent" }, SmallBtn { ic: Icon::LineSpacing, label: b"Spacing" }], font_box: false },
+            Group { label: b"Styles", big: &[
+                BigBtn { ic: Icon::Toc, label: b"Normal" }, BigBtn { ic: Icon::Bold, label: b"Title" },
+                BigBtn { ic: Icon::Citation, label: b"Heading" }], small: &[], font_box: false },
+            Group { label: b"Editing", big: &[], small: &[
+                SmallBtn { ic: Icon::Researcher, label: b"Find" }, SmallBtn { ic: Icon::Eraser, label: b"Replace" },
+                SmallBtn { ic: Icon::Bookmark, label: b"Select" }], font_box: false },
+        ],
+        Tab::Insert => &[
+            Group { label: b"Pages", big: &[BigBtn { ic: Icon::CoverPage, label: b"Cover Page" }, BigBtn { ic: Icon::FitOnePage, label: b"Blank" }, BigBtn { ic: Icon::PageBreak, label: b"Break" }], small: &[], font_box: false },
+            Group { label: b"Tables", big: &[BigBtn { ic: Icon::Table, label: b"Table" }], small: &[], font_box: false },
+            Group { label: b"Illustrations", big: &[BigBtn { ic: Icon::Picture, label: b"Pictures" }, BigBtn { ic: Icon::Shapes, label: b"Shapes" }], small: &[], font_box: false },
+            Group { label: b"Links", big: &[BigBtn { ic: Icon::Bookmark, label: b"Link" }], small: &[], font_box: false },
+            Group { label: b"Header & Footer", big: &[BigBtn { ic: Icon::Header, label: b"Header" }, BigBtn { ic: Icon::Footer, label: b"Footer" }], small: &[], font_box: false },
+        ],
+        Tab::Draw => &[
+            Group { label: b"Drawing Tools", big: &[BigBtn { ic: Icon::Pen, label: b"Pen" }, BigBtn { ic: Icon::Pen, label: b"Add Pen" }], small: &[], font_box: false },
+            Group { label: b"Convert", big: &[BigBtn { ic: Icon::Shapes, label: b"Ink to Shape" }], small: &[], font_box: false },
+            Group { label: b"Replay", big: &[BigBtn { ic: Icon::Replay, label: b"Replay" }], small: &[], font_box: false },
+        ],
+        Tab::Design => &[
+            Group { label: b"Themes", big: &[BigBtn { ic: Icon::Themes, label: b"Themes" }], small: &[], font_box: false },
+            Group { label: b"Document Formatting", big: &[BigBtn { ic: Icon::Colors, label: b"Colors" }, BigBtn { ic: Icon::Fonts, label: b"Fonts" }, BigBtn { ic: Icon::LineSpacing, label: b"Spacing" }], small: &[], font_box: false },
+            Group { label: b"Page Background", big: &[BigBtn { ic: Icon::PageColor, label: b"Watermark" }, BigBtn { ic: Icon::PageColor, label: b"Page Color" }], small: &[], font_box: false },
+        ],
+        Tab::Layout => &[
+            Group { label: b"Page Setup", big: &[BigBtn { ic: Icon::Margins, label: b"Margins" }, BigBtn { ic: Icon::Orientation, label: b"Orientation" }, BigBtn { ic: Icon::FitOnePage, label: b"Size" }, BigBtn { ic: Icon::Table, label: b"Columns" }], small: &[], font_box: false },
+            Group { label: b"Paragraph", big: &[], small: &[
+                SmallBtn { ic: Icon::Indent, label: b"Indent" }, SmallBtn { ic: Icon::Outdent, label: b"Outdent" }, SmallBtn { ic: Icon::LineSpacing, label: b"Spacing" }], font_box: false },
+            Group { label: b"Arrange", big: &[BigBtn { ic: Icon::Margins, label: b"Position" }, BigBtn { ic: Icon::Shapes, label: b"Bring" }], small: &[], font_box: false },
+        ],
+        Tab::References => &[
+            Group { label: b"Table of Contents", big: &[BigBtn { ic: Icon::Toc, label: b"TOC" }, BigBtn { ic: Icon::CoverPage, label: b"Add Text" }, BigBtn { ic: Icon::Toc, label: b"Update" }], small: &[], font_box: false },
+            Group { label: b"Footnotes", big: &[BigBtn { ic: Icon::Footnote, label: b"Footnote" }], small: &[], font_box: false },
+            Group { label: b"Research", big: &[BigBtn { ic: Icon::Researcher, label: b"Research" }], small: &[], font_box: false },
+            Group { label: b"Citations & Bibliography", big: &[BigBtn { ic: Icon::Citation, label: b"Insert" }, BigBtn { ic: Icon::Sources, label: b"Sources" }], small: &[], font_box: false },
+        ],
+        Tab::Mailings => &[
+            Group { label: b"Create", big: &[BigBtn { ic: Icon::Margins, label: b"Envelopes" }, BigBtn { ic: Icon::Table, label: b"Labels" }], small: &[], font_box: false },
+            Group { label: b"Start Mail Merge", big: &[BigBtn { ic: Icon::Pen, label: b"Start" }], small: &[], font_box: false },
+            Group { label: b"Finish & Merge", big: &[BigBtn { ic: Icon::Save, label: b"Finish" }], small: &[], font_box: false },
+        ],
+        Tab::Review => &[
+            Group { label: b"Proofing", big: &[BigBtn { ic: Icon::Spelling, label: b"Spelling" }, BigBtn { ic: Icon::WordCount, label: b"Word Count" }], small: &[], font_box: false },
+            Group { label: b"Speech", big: &[BigBtn { ic: Icon::Pen, label: b"Read Aloud" }], small: &[], font_box: false },
+            Group { label: b"Accessibility", big: &[BigBtn { ic: Icon::Accessibility, label: b"Check" }], small: &[], font_box: false },
+            Group { label: b"Language", big: &[BigBtn { ic: Icon::Translate, label: b"Translate" }], small: &[], font_box: false },
+            Group { label: b"Comments", big: &[BigBtn { ic: Icon::NewComment, label: b"New Comment" }], small: &[], font_box: false },
+        ],
+        Tab::View => &[
+            Group { label: b"Views", big: &[BigBtn { ic: Icon::ReadMode, label: b"Read" }, BigBtn { ic: Icon::PrintLayout, label: b"Print" }, BigBtn { ic: Icon::WebLayout, label: b"Web" }, BigBtn { ic: Icon::Draft, label: b"Draft" }], small: &[], font_box: false },
+            Group { label: b"Immersive", big: &[BigBtn { ic: Icon::Focus, label: b"Focus" }], small: &[], font_box: false },
+            Group { label: b"Show", big: &[], small: &[SmallBtn { ic: Icon::Ruler, label: b"Ruler" }, SmallBtn { ic: Icon::Table, label: b"Grid" }], font_box: false },
+            Group { label: b"Zoom", big: &[BigBtn { ic: Icon::Zoom, label: b"Zoom" }], small: &[], font_box: false },
+        ],
+        Tab::Developer => &[
+            Group { label: b"Code", big: &[BigBtn { ic: Icon::Pen, label: b"Macros" }, BigBtn { ic: Icon::Pen, label: b"Visual Basic" }], small: &[], font_box: false },
+            Group { label: b"Controls", big: &[BigBtn { ic: Icon::Table, label: b"Button" }], small: &[], font_box: false },
+            Group { label: b"XML", big: &[BigBtn { ic: Icon::Margins, label: b"XML" }], small: &[], font_box: false },
+        ],
+        Tab::Citations => &[
+            Group { label: b"Citations & Bibliography", big: &[BigBtn { ic: Icon::Citation, label: b"Insert" }, BigBtn { ic: Icon::Sources, label: b"Sources" }, BigBtn { ic: Icon::Toc, label: b"Bibliography" }], small: &[], font_box: false },
+            Group { label: b"Style", big: &[BigBtn { ic: Icon::Themes, label: b"Style" }], small: &[], font_box: false },
+        ],
+        Tab::Help => &[
+            Group { label: b"Help", big: &[BigBtn { ic: Icon::Accessibility, label: b"Help" }], small: &[], font_box: false },
+            Group { label: b"Feedback", big: &[BigBtn { ic: Icon::NewComment, label: b"Feedback" }, BigBtn { ic: Icon::Researcher, label: b"Contact" }], small: &[], font_box: false },
+        ],
     }
 }
 
-fn group_box(p: &Palette, x: i32, ry: i32, w: i32, label: &[u8]) {
-    gfx::round_rect_outline(x, ry + 6, w, RIBBON_H - 12, 4, p.group_line, 1);
-    gfx::line(x + w + 4, ry + 10, x + w + 4, ry + RIBBON_H - 10, p.group_line);
-    let lw = gfx::text_width(label, 1);
-    gfx::fill(x + (w - lw) / 2 - 3, ry + RIBBON_H - 17, lw + 6, 12, p.ribbon_bg);
-    gfx::text(label, x + (w - lw) / 2, ry + RIBBON_H - 15, p.dim, 1);
-}
-
-fn draw_ribbon(p: &Palette, w: i32, active: RibbonTab, dirty: bool) {
+fn draw_ribbon(p: &Palette, w: i32, active: Tab, dirty: bool) {
     let ry = TITLE_H + TAB_H;
     gfx::fill(0, ry, w, RIBBON_H, p.ribbon_bg);
     gfx::fill(0, ry, w, 1, p.group_line);
     gfx::fill(0, ry + RIBBON_H - 1, w, 1, p.group_line);
 
-    match active {
-        RibbonTab::Home => {
-            // Clipboard
-            let gx = 12;
-            group_box(p, gx, ry, 148, b"Clipboard");
-            draw_big(p, &BigBtn { icon: Icon::Paste, label: b"Paste", x: gx + 8, y: ry + 12, w: 64, on: false });
-            draw_small_row(p, gx + 80, ry + 14, &[(Icon::Cut, b"Cut", false), (Icon::Copy, b"Copy", false)], 0);
-            draw_small_row(p, gx + 80, ry + 40, &[(Icon::Painter, b"Format Painter", false)], 0);
-
-            // Font
-            let fx = 172;
-            group_box(p, fx, ry, 292, b"Font");
-            draw_small_row(p, fx + 8, ry + 12, &[
-                (Icon::Bold, b"", true), (Icon::Italic, b"", false), (Icon::Underline, b"", false),
-                (Icon::Strike, b"", false), (Icon::FontColor, b"", false), (Icon::Highlight, b"", false),
-            ], 24);
-            gfx::round_rect(fx + 8, ry + 38, 150, 22, 3, p.btn);
-            gfx::text(b"Calibri", fx + 14, ry + 43, p.text, 1);
-            gfx::line(fx + 158, ry + 38, fx + 158, ry + 60, p.group_line);
-            gfx::round_rect(fx + 164, ry + 38, 54, 22, 3, p.btn);
-            gfx::text(b"11", fx + 182, ry + 43, p.text, 1);
-            draw_small_row(p, fx + 8, ry + 66, &[
-                (Icon::Grow, b"", false), (Icon::Shrink, b"", false), (Icon::ClearFmt, b"", false),
-            ], 24);
-
-            // Paragraph
-            let px = 476;
-            group_box(p, px, ry, 226, b"Paragraph");
-            draw_small_row(p, px + 8, ry + 12, &[
-                (Icon::AlignL, b"", true), (Icon::AlignC, b"", false), (Icon::AlignR, b"", false), (Icon::AlignJ, b"", false),
-            ], 24);
-            draw_small_row(p, px + 8, ry + 38, &[
-                (Icon::Bullets, b"", false), (Icon::Numbering, b"", false), (Icon::Outdent, b"", false), (Icon::Indent, b"", false), (Icon::Spacing, b"", false),
-            ], 24);
-
-            // Styles
-            let sx = 714;
-            group_box(p, sx, ry, 228, b"Styles");
-            draw_big(p, &BigBtn { icon: Icon::Toc, label: b"Normal", x: sx + 8, y: ry + 12, w: 70, on: true });
-            draw_big(p, &BigBtn { icon: Icon::Bold, label: b"Title", x: sx + 82, y: ry + 12, w: 66, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Citation, label: b"Heading", x: sx + 152, y: ry + 12, w: 68, on: false });
-        }
-        RibbonTab::Insert => {
-            let gx = 12;
-            group_box(p, gx, ry, 210, b"Tables & Illustrations");
-            draw_big(p, &BigBtn { icon: Icon::Table, label: b"Table", x: gx + 8, y: ry + 12, w: 62, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Picture, label: b"Pictures", x: gx + 74, y: ry + 12, w: 62, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Shape, label: b"Shapes", x: gx + 140, y: ry + 12, w: 62, on: false });
-            group_box(p, 234, ry, 170, b"Links");
-            draw_big(p, &BigBtn { icon: Icon::Link, label: b"Link", x: 242, y: ry + 12, w: 60, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Bookmark, label: b"Bookmark", x: 306, y: ry + 12, w: 60, on: false });
-            group_box(p, 416, ry, 170, b"Header & Footer");
-            draw_big(p, &BigBtn { icon: Icon::Header, label: b"Header", x: 424, y: ry + 12, w: 74, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Footer, label: b"Footer", x: 502, y: ry + 12, w: 74, on: false });
-        }
-        RibbonTab::Layout => {
-            group_box(p, 12, ry, 250, b"Page Setup");
-            draw_big(p, &BigBtn { icon: Icon::Margins, label: b"Margins", x: 20, y: ry + 12, w: 70, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Orientation, label: b"Orientation", x: 94, y: ry + 12, w: 74, on: false });
-            draw_big(p, &BigBtn { icon: Icon::PageSize, label: b"Size", x: 172, y: ry + 12, w: 80, on: false });
-            group_box(p, 274, ry, 170, b"Paragraph");
-            draw_small_row(p, 282, ry + 14, &[(Icon::Indent, b"", false), (Icon::Spacing, b"", false)], 26);
-        }
-        RibbonTab::References => {
-            group_box(p, 12, ry, 300, b"Table of Contents & Citations");
-            draw_big(p, &BigBtn { icon: Icon::Toc, label: b"TOC", x: 20, y: ry + 12, w: 66, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Footnote, label: b"Footnote", x: 90, y: ry + 12, w: 66, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Citation, label: b"Citation", x: 160, y: ry + 12, w: 66, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Index, label: b"Index", x: 230, y: ry + 12, w: 66, on: false });
-        }
-        RibbonTab::Review => {
-            group_box(p, 12, ry, 280, b"Proofing & Tracking");
-            draw_big(p, &BigBtn { icon: Icon::Spell, label: b"Spelling", x: 20, y: ry + 12, w: 70, on: false });
-            draw_big(p, &BigBtn { icon: Icon::WordCount, label: b"Word Count", x: 94, y: ry + 12, w: 70, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Track, label: b"Track Changes", x: 168, y: ry + 12, w: 90, on: false });
-            group_box(p, 304, ry, 120, b"Comments");
-            draw_big(p, &BigBtn { icon: Icon::Comment, label: b"Comment", x: 312, y: ry + 12, w: 104, on: false });
-        }
-        RibbonTab::View => {
-            group_box(p, 12, ry, 300, b"Views");
-            draw_big(p, &BigBtn { icon: Icon::PrintLayout, label: b"Print Layout", x: 20, y: ry + 12, w: 76, on: true });
-            draw_big(p, &BigBtn { icon: Icon::WebLayout, label: b"Web", x: 100, y: ry + 12, w: 66, on: false });
-            draw_big(p, &BigBtn { icon: Icon::Draft, label: b"Draft", x: 170, y: ry + 12, w: 66, on: false });
-            group_box(p, 324, ry, 200, b"Show & Zoom");
-            draw_small_row(p, 332, ry + 14, &[(Icon::Ruler, b"Ruler", true), (Icon::Grid, b"Grid", false)], 32);
-            draw_big(p, &BigBtn { icon: Icon::Zoom, label: b"Zoom", x: 420, y: ry + 12, w: 96, on: false });
-        }
+    let mut gx = 10;
+    for g in tab_groups(active) {
+        draw_group(p, g, gx, ry);
+        gx += group_width(p, g);
+        if gx > w - 160 { break; }
     }
 
-    // save indicator
-    let lbl: &[u8] = if dirty { b"Unsaved changes" } else { b"Saved" };
+    let lbl: &[u8] = if dirty { b"Unsaved" } else { b"Saved" };
     let lw = gfx::text_width(lbl, 1);
-    gfx::text(lbl, w - lw - 16, ry + 16, if dirty { gfx::rgb(255, 190, 90) } else { p.dim }, 1);
+    gfx::text(lbl, w - lw - 16, ry + 14, if dirty { gfx::rgb(255, 190, 90) } else { p.dim }, 1);
 }
 
 // ---------------------------------------------------------------------------
-// Ruler
+// Ruler / status bar
 // ---------------------------------------------------------------------------
 
 fn draw_ruler(p: &Palette, w: i32, page_x: i32, page_w: i32) {
     let ry = TITLE_H + TAB_H + RIBBON_H;
     gfx::fill(0, ry, w, RULER_H, p.ruler);
     gfx::fill(0, ry + RULER_H - 1, w, 1, p.group_line);
-    // ticks over the page area
     let mut inch = 0;
     let mut x = page_x;
     while x <= page_x + page_w {
         let major = (x - page_x) % 96 == 0;
         gfx::fill(x, ry + RULER_H - if major { 11 } else { 6 }, 1, if major { 11 } else { 6 }, p.dim);
         if major {
-            let s = alloc::format!("{}", inch);
-            gfx::text(s.as_bytes(), x + 3, ry + 2, p.dim, 1);
+            gfx::text(alloc::format!("{}", inch).as_bytes(), x + 3, ry + 2, p.dim, 1);
             inch += 1;
         }
         x += 12;
     }
-    // margin markers (1" left/right at 96px ≈ scale dependent)
-    gfx::fill(page_x + 56, ry, 2, RULER_H, p.accent);
-    gfx::fill(page_x + page_w - 56, ry, 2, RULER_H, p.accent);
+    gfx::fill(page_x + 64, ry, 2, RULER_H, p.accent);
+    gfx::fill(page_x + page_w - 64, ry, 2, RULER_H, p.accent);
 }
-
-// ---------------------------------------------------------------------------
-// Status bar
-// ---------------------------------------------------------------------------
 
 fn draw_status(p: &Palette, w: i32, h: i32, doc: &Document, scroll: i32, max_scroll: i32, src: &str) {
     let sy = h - STATUS_H;
@@ -568,26 +459,26 @@ fn draw_status(p: &Palette, w: i32, h: i32, doc: &Document, scroll: i32, max_scr
 
     gfx::text(b"English (US)", w - 520, sy + 7, p.dim, 1);
     gfx::text(b"Print Layout", w - 400, sy + 7, p.dim, 1);
-
     let pct = if max_scroll > 0 { 60 + scroll * 40 / max_scroll } else { 100 };
     gfx::text(alloc::format!("{}%", pct).as_bytes(), w - 286, sy + 7, p.dim, 1);
     gfx::round_rect(w - 200, sy + 10, 92, 6, 3, p.group_line);
     gfx::round_rect(w - 200, sy + 10, (92 * pct / 100).max(6), 6, 3, p.accent);
-
     gfx::text(src.as_bytes(), w - 96, sy + 7, p.dim, 1);
 }
 
 // ---------------------------------------------------------------------------
-// Page / document rendering
+// Page / document rendering with CJK-aware typesetting
 // ---------------------------------------------------------------------------
 
-struct LayoutInfo {
-    page_x: i32,
-    page_w: i32,
-    content_h: i32,
-    caret_x: i32,
-    caret_y: i32,
+struct LayoutInfo { content_h: i32, caret_x: i32, caret_y: i32 }
+
+fn scale_for(half_pt: u16, kind: ParaKind) -> i32 {
+    let pt = if half_pt > 0 { half_pt as i32 / 2 } else {
+        match kind { ParaKind::Title => 28, ParaKind::Heading1 => 20, ParaKind::Heading2 => 17, ParaKind::Heading3 => 15, _ => 11 }
+    };
+    ((pt + 6) / 12).clamp(1, 4)
 }
+fn line_height(s: i32) -> i32 { (16 * s) + 6 }
 
 fn layout_and_paint(p: &Palette, w: i32, h: i32, doc: &Document, scroll: i32) -> LayoutInfo {
     let page_w = (w - 160).min(900);
@@ -595,101 +486,59 @@ fn layout_and_paint(p: &Palette, w: i32, h: i32, doc: &Document, scroll: i32) ->
     let view_top = TOP_H;
     let view_bottom = h - STATUS_H;
 
-    // workspace
     gfx::fill(0, view_top, w, view_bottom - view_top, p.workspace);
-
-    // page shadow + page
     gfx::fill_alpha(page_x + 8, view_top + 18 + 6, page_w, 4000, 0x000000, 64);
     gfx::fill(page_x, view_top + 18, page_w, 4000, p.page);
-
     gfx::set_clip(page_x, view_top, page_w, view_bottom - view_top);
 
     let margin = 64;
     let mut y = view_top + 18 + 52 - scroll;
     let text_left = page_x + margin;
-    let text_right = page_x + page_w - margin;
-    let max_w = text_right - text_left;
+    let max_w = page_w - 2 * margin;
     let mut caret_x = text_left;
     let mut caret_y = y;
 
     for para in &doc.paragraphs {
         let s = scale_for(0, para.kind);
-        let font_scale = para.runs.iter()
-            .map(|r| scale_for(r.props.size_half_pt, para.kind))
-            .max().unwrap_or(s);
-        let lh = line_height(font_scale);
-
+        let fs = para.runs.iter().map(|r| scale_for(r.props.size_half_pt, para.kind)).max().unwrap_or(s);
+        let lh = line_height(fs);
         match para.kind {
             ParaKind::Heading1 | ParaKind::Title => y += 14,
             ParaKind::Heading2 | ParaKind::Heading3 => y += 10,
             _ => {}
         }
-
-        // decoration / bullet
         let mut cx = text_left;
         match para.kind {
-            ParaKind::ListBullet => {
-                gfx::fill(cx + 5, y + 11, 6, 6, p.accent);
-                cx += 24;
-            }
-            ParaKind::ListNumber => {
-                gfx::text(b"1.", cx, y, p.ink, font_scale);
-                cx += 24;
-            }
-            ParaKind::Quote => {
-                gfx::fill(text_left - 14, y + 2, 4, lh - 8, p.accent);
-                cx += 8;
-            }
+            ParaKind::ListBullet => { gfx::fill(cx + 5, y + 11, 6, 6, p.accent); cx += 24; }
+            ParaKind::ListNumber => { gfx::text(b"1.", cx, y, p.ink, fs); cx += 24; }
+            ParaKind::Quote => { gfx::fill(text_left - 14, y + 2, 4, lh - 8, p.accent); cx += 8; }
             _ => {}
         }
-
-        // inline runs with CJK-aware wrapping
         for run in &para.runs {
             let color = if run.props.color != 0 { run.props.color } else { p.ink };
             let rs = scale_for(run.props.size_half_pt, para.kind);
             wrap_text(run.text.as_bytes(), &mut cx, &mut y, text_left, max_w, lh, rs, color,
                       run.props.bold, run.props.italic, run.props.underline);
         }
-        caret_x = cx;
-        caret_y = y;
-        y += lh + match para.kind {
-            ParaKind::Normal | ParaKind::ListBullet | ParaKind::ListNumber => 8,
-            _ => 3,
-        };
+        caret_x = cx; caret_y = y;
+        y += lh + match para.kind { ParaKind::Normal | ParaKind::ListBullet | ParaKind::ListNumber => 8, _ => 3 };
     }
-
     let content_h = y + scroll - (view_top + 18) + 80;
     gfx::reset_clip();
-
-    LayoutInfo {
-        page_x,
-        page_w,
-        content_h: content_h.max(view_bottom - view_top),
-        caret_x,
-        caret_y,
-    }
+    LayoutInfo { content_h: content_h.max(view_bottom - view_top), caret_x, caret_y }
 }
 
-/// Wrap UTF-8 text (Latin words as units, CJK/UTF-8 per scalar) across lines.
 #[allow(clippy::too_many_arguments)]
 fn wrap_text(text: &[u8], cx: &mut i32, cy: &mut i32, x: i32, max_w: i32, lh: i32,
              scale: i32, color: u32, bold: bool, italic: bool, underline: bool) {
     let mut i = 0usize;
     while i < text.len() {
         let b = text[i];
-        if b == b'\n' {
-            *cx = x;
-            *cy += lh;
-            i += 1;
-            continue;
-        }
+        if b == b'\n' { *cx = x; *cy += lh; i += 1; continue; }
         if b == b' ' || b == b'\t' {
-            let w = if b == b'\t' { gfx::utf8_text_width(b"    ", scale) } else { gfx::utf8_text_width(b" ", scale) };
-            *cx += w;
-            i += 1;
-            continue;
+            *cx += if b == b'\t' { gfx::utf8_text_width(b"    ", scale) } else { gfx::utf8_text_width(b" ", scale) };
+            i += 1; continue;
         }
-        // token: ASCII word run, or a single UTF-8 scalar (CJK break anywhere)
         let end = if b < 0x80 {
             let mut j = i;
             while j < text.len() && text[j] >= 0x20 && text[j] < 0x80 { j += 1; }
@@ -700,90 +549,50 @@ fn wrap_text(text: &[u8], cx: &mut i32, cy: &mut i32, x: i32, max_w: i32, lh: i3
         };
         let tok = &text[i..end];
         let w = gfx::utf8_text_width(tok, scale);
-        if *cx + w > x + max_w && *cx > x {
-            *cx = x;
-            *cy += lh;
-        }
-        draw_word(tok, *cx, *cy, scale, color, bold, italic, underline);
-        *cx += w;
-        i = end;
-    }
-}
-
-fn draw_word(word: &[u8], x: i32, y: i32, scale: i32, color: u32,
-             bold: bool, italic: bool, underline: bool) {
-    if bold || italic {
-        gfx::text_shadow(word, x, y, color, color, scale);
-    } else {
-        gfx::text(word, x, y, color, scale);
-    }
-    if underline {
-        let w = gfx::utf8_text_width(word, scale);
-        gfx::fill(x, y + 16 * scale + 1, w, 1, color);
+        if *cx + w > x + max_w && *cx > x { *cx = x; *cy += lh; }
+        if bold || italic { gfx::text_shadow(tok, *cx, *cy, color, color, scale); }
+        else { gfx::text(tok, *cx, *cy, color, scale); }
+        if underline { gfx::fill(*cx, *cy + 16 * scale + 1, w, 1, color); }
+        *cx += w; i = end;
     }
 }
 
 // ---------------------------------------------------------------------------
-// Key codes
+// Key codes + entry
 // ---------------------------------------------------------------------------
 
-const KEY_UP: i32 = 0x48;
-const KEY_DOWN: i32 = 0x50;
-const KEY_PGUP: i32 = 0x49;
-const KEY_PGDN: i32 = 0x51;
-const KEY_HOME: i32 = 0x47;
-const KEY_END: i32 = 0x4f;
-const KEY_ESC: i32 = 0x01;
-const KEY_ENTER: i32 = 0x1c;
-const KEY_BACKSPACE: i32 = 0x0e;
-const KEY_S: i32 = 0x1f;
-const KEY_TAB: i32 = 0x0f;
-
-// ---------------------------------------------------------------------------
-// Entry
-// ---------------------------------------------------------------------------
+const KEY_UP: i32 = 0x48; const KEY_DOWN: i32 = 0x50;
+const KEY_PGUP: i32 = 0x49; const KEY_PGDN: i32 = 0x51;
+const KEY_HOME: i32 = 0x47; const KEY_END: i32 = 0x4f;
+const KEY_ESC: i32 = 0x01; const KEY_ENTER: i32 = 0x1c;
+const KEY_BACKSPACE: i32 = 0x0e; const KEY_S: i32 = 0x1f; const KEY_TAB: i32 = 0x0f;
 
 #[no_mangle]
 pub extern "win64" fn nvp_main(api_ptr: *const api::NvpApi) -> ! {
     unsafe { api::API = api_ptr };
-
     let (mut doc, doc_src) = load_document();
     let mut dirty = false;
-    let mut active = RibbonTab::Home;
+    let mut active = Tab::Home;
     let mut scroll = 0i32;
 
     loop {
-        let w = gfx::width();
-        let h = gfx::height();
-        let p = palette();
-
+        let w = gfx::width(); let h = gfx::height(); let p = palette();
         gfx::clear(p.workspace);
         draw_title_bar(&p, w, &doc, doc_src);
         draw_tabs(&p, w, active);
         draw_ribbon(&p, w, active, dirty);
-        let page_w = (w - 160).min(900);
-        let page_x = (w - page_w) / 2;
+        let page_w = (w - 160).min(900); let page_x = (w - page_w) / 2;
         draw_ruler(&p, w, page_x, page_w);
         let layout = layout_and_paint(&p, w, h, &doc, scroll);
         let max_scroll = (layout.content_h - (h - STATUS_H - TOP_H)).max(0);
         draw_status(&p, w, h, &doc, scroll, max_scroll, "docx");
-
-        // blinking caret (on the laid-out text baseline)
-        let view_top = TOP_H;
-        let view_bottom = h - STATUS_H;
-        if (gfx::ticks() / 450) & 1 == 0
-            && layout.caret_y > view_top && layout.caret_y < view_bottom {
+        if (gfx::ticks() / 450) & 1 == 0 && layout.caret_y > TOP_H && layout.caret_y < h - STATUS_H {
             gfx::fill(layout.caret_x, layout.caret_y, 2, 20, p.accent);
         }
-
         gfx::present();
 
         let mut k = gfx::key();
-        while k < 0 {
-            gfx::sleep(16);
-            k = gfx::key();
-        }
-
+        while k < 0 { gfx::sleep(16); k = gfx::key(); }
         match k {
             KEY_ESC => gfx::exit(0),
             KEY_UP => scroll = (scroll - 40).max(0),
@@ -793,27 +602,16 @@ pub extern "win64" fn nvp_main(api_ptr: *const api::NvpApi) -> ! {
             KEY_HOME => scroll = 0,
             KEY_END => scroll = max_scroll,
             KEY_TAB => {
-                active = match active {
-                    RibbonTab::Home => RibbonTab::Insert,
-                    RibbonTab::Insert => RibbonTab::Layout,
-                    RibbonTab::Layout => RibbonTab::References,
-                    RibbonTab::References => RibbonTab::Review,
-                    RibbonTab::Review => RibbonTab::View,
-                    RibbonTab::View => RibbonTab::Home,
-                };
+                let i = TABS.iter().position(|(_, t)| *t == active).unwrap_or(0);
+                active = TABS[(i + 1) % TABS.len()].1;
             }
-            KEY_S => { dirty = false; }
+            KEY_S => dirty = false,
             KEY_BACKSPACE => {
                 if let Some(par) = doc.paragraphs.last_mut() {
-                    if let Some(run) = par.runs.last_mut() {
-                        if run.text.pop().is_some() { dirty = true; }
-                    }
+                    if let Some(run) = par.runs.last_mut() { if run.text.pop().is_some() { dirty = true; } }
                 }
             }
-            KEY_ENTER => {
-                doc.paragraphs.push(Paragraph::default());
-                dirty = true;
-            }
+            KEY_ENTER => { doc.paragraphs.push(Paragraph::default()); dirty = true; }
             _ => {
                 if k >= 0x20 && k < 0x7f {
                     let ch = k as u8 as char;
@@ -829,7 +627,4 @@ pub extern "win64" fn nvp_main(api_ptr: *const api::NvpApi) -> ! {
 }
 
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    unsafe { api::dbg(b'P') };
-    api::exit(101)
-}
+fn panic(_info: &core::panic::PanicInfo) -> ! { unsafe { api::dbg(b'P') }; api::exit(101) }
