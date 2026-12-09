@@ -38,3 +38,9 @@ __pycache__/
 
 # Cross-compilation outputs (Linux host, clang+lld+nasm)
 build-cross/
+
+# Rust NVP build outputs
+build-nvp/
+programs/rust-browser/target/
+programs/rust-hello/target/
+programs/rust-crash/target/
