@@ -152,6 +152,14 @@ pub fn sleep(ms: u32) {
     }
 }
 
+/// Monotonic tick count, used for the blinking caret and hover animation.
+pub fn ticks() -> u64 {
+    match api().ticks {
+        Some(f) => unsafe { f() },
+        None => 0,
+    }
+}
+
 pub fn width() -> i32 {
     match api().width {
         Some(f) => unsafe { f() },
