@@ -579,6 +579,17 @@ bool GpuDriverSetMode(u32 width, u32 height, u32 bpp)
 {
     if (!g_hasActive)
         return false;
+    // Virtio-GPU: rebuild the scanout resource via the 2D teardown/create path.
+    if (g_virtioActive) {
+        if (!VirtioGpuSetMode(width, height))
+            return false;
+        g_virtioW = width;
+        g_virtioH = height;
+        g_activeCfg.width = width;
+        g_activeCfg.height = height;
+        g_activeCfg.bpp = bpp;
+        return true;
+    }
     if (!str_istarts(g_activeName, "Bochs"))
         return false;
     GpuDriverMode m{};

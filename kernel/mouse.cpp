@@ -1,5 +1,45 @@
 #include "mouse.h"
 #include "serial.h"
+#include "virtio.h"
+
+// A standard white arrow pointer with a dark outline, 64x64 ARGB8888
+// (0xAARRGGBB), matching QEMU/virtio-gpu's fixed 64x64 ARGB cursor format.
+// This is cursor *data* only; the command protocol lives in virtio.cpp and
+// mirrors rcore-os/virtio-drivers + Linux virtgpu_cursor.
+static void build_arrow_cursor(u32* out, u32 size)
+{
+    for (u32 y = 0; y < size; ++y)
+        for (u32 x = 0; x < size; ++x)
+            out[(usize)y * size + x] = 0;              // fully transparent
+
+    // Arrow polygon in a 0..21 grid, drawn as black outline + white fill by a
+    // simple scanline test (y from 1, widening to the tail).
+    for (u32 gy = 1; gy < 21; ++gy) {
+        // left/right edge of the arrow body at this row
+        int left  = (int)(gy * 0.55f);
+        int right = 2 + (int)(gy * 0.55f);
+        if (right > 20) right = 20;
+        for (int gx = left; gx <= right; ++gx) {
+            bool edge = (gx <= left + 1 || gx >= right - 1 || gy >= 17);
+            u32 c = edge ? 0xFF000000u : 0xFFFFFFFFu;   // black outline / white
+            // Map the 22x22 glyph into the top-left of the 64x64 cursor.
+            u32 px = (u32)gx * size / 22;
+            u32 py = (u32)gy * size / 22;
+            if (px < size && py < size)
+                out[(usize)py * size + px] = c;
+        }
+    }
+    // Tail stripe below the body.
+    for (u32 gy = 17; gy < 24; ++gy) {
+        u32 py = gy * size / 24;
+        if (py >= size) break;
+        for (int t = -2; t <= 2; ++t) {
+            int px = 2 + t;
+            if (px >= 0 && (u32)px < size)
+                out[(usize)py * size + (u32)px] = 0xFF000000u;
+        }
+    }
+}
 
 static volatile int g_x = 0;
 static volatile int g_y = 0;
@@ -66,6 +106,18 @@ void MouseInit(u32 screenWidth, u32 screenHeight)
     // IRQ2 on the master PIC must stay unmasked, otherwise slave IRQ12
     // never reaches the CPU.  IdtInit already unmasks it (master mask 0xF8).
     outb(0xA1, 0xEF);
+
+    // Hardware cursor on virtio-gpu: upload the ARGB bitmap once.  The legacy
+    // PS/2 mouse is still authoritative for position; virtio-gpu just draws
+    // the pointer so we do not have to repaint it in the framebuffer.
+    if (VirtioGpuReady()) {
+        u32 arrow[64 * 64];
+        build_arrow_cursor(arrow, 64);
+        if (VirtioGpuSetupCursor(arrow, 64)) {
+            VirtioGpuMoveCursor(g_x, g_y);
+            serial_printf("Mouse: virtio-gpu hardware cursor installed\n");
+        }
+    }
 }
 
 void MouseIrq()
@@ -91,6 +143,10 @@ void MouseIrq()
     if (ny >= g_height) ny = g_height - 1;
     g_x = nx;
     g_y = ny;
+
+    // Move the virtio-gpu hardware cursor to match the PS/2 position.
+    if (VirtioGpuReady())
+        VirtioGpuMoveCursor(g_x, g_y);
 }
 
 bool MouseRead(int* x, int* y, u8* buttons)
