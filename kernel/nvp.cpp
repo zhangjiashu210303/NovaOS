@@ -10,6 +10,8 @@
 #include "idt.h"
 #include "keyboard.h"
 #include "net.h"
+#include "ramfs.h"
+#include "sysmem.h"
 
 // The single source of truth for the on-disk signature.  Note it does not
 // begin with 'M','Z' and contains no 'PE\0\0' — an NVP image can never be
@@ -166,6 +168,147 @@ static int nvp_read_file(const char* path, char* out, u64 cap)
     usize got = FsReadFile(path, out, (usize)cap - 1);
     out[got] = 0;
     return (int)got;
+}
+
+// --- ABI v4: std substrate --------------------------------------------------
+// NVP paths are POSIX-like ("docs/note.txt"); the kernel RamFs stores flat
+// base names, so strip any directory/prefix down to the final component.
+static const char* nvp_base(const char* path)
+{
+    if (!path) return "";
+    const char* p = path;
+    if (strncmp(p, "\\\\?\\", 4) == 0 || strncmp(p, "\\??\\", 4) == 0)
+        p += 4;
+    if (p[0] && p[1] == ':') p += 2;
+    const char* base = p;
+    for (const char* q = p; *q; ++q)
+        if (*q == '\\' || *q == '/' || *q == ':') base = q + 1;
+    return base;
+}
+
+static int nvp_write_file(const char* path, const char* data, u64 len, bool append)
+{
+    if (!path || !*path || !data || len > 0xFFFFFFFFu)
+        return -1;
+    if (!RamFsReady() && !RamFsInit())
+        return -1;
+    return RamFsWrite(nvp_base(path), data, (u32)len, append) ? 0 : -1;
+}
+
+static int nvp_create_file(const char* path)
+{
+    if (!path || !*path) return -1;
+    if (!RamFsReady() && !RamFsInit()) return -1;
+    return RamFsCreate(nvp_base(path), false) ? 0 : -1;
+}
+
+static int nvp_delete_file(const char* path)
+{
+    if (!path || !*path) return -1;
+    if (!RamFsReady()) return -1;
+    return RamFsDelete(nvp_base(path)) ? 0 : -1;
+}
+
+static int nvp_create_dir(const char* path)
+{
+    if (!path || !*path) return -1;
+    if (!RamFsReady() && !RamFsInit()) return -1;
+    return RamFsCreateDir(nvp_base(path)) ? 0 : -1;
+}
+
+static i64 nvp_file_size(const char* path)
+{
+    if (!path || !*path) return -1;
+    const char* b = nvp_base(path);
+    if (RamFsReady() && RamFsExists(b))
+        return (i64)RamFsFileSize(b);
+    if (!FsReady()) return -1;
+    usize n = FsFileSize(path);
+    return n ? (i64)n : -1;
+}
+
+static int nvp_file_exists(const char* path)
+{
+    if (!path || !*path) return 0;
+    const char* b = nvp_base(path);
+    if (RamFsReady() && RamFsExists(b)) return 1;
+    if (!FsReady()) return 0;
+    return FsFileSize(path) ? 1 : 0;
+}
+
+static int nvp_read_dir(const char* path, char* out, u64 cap)
+{
+    (void)path;
+    if (!out || cap < 2) return -1;
+    char buf[8192];
+    FsList(buf, sizeof(buf));
+    usize n = 0;
+    while (n + 1 < (usize)cap && buf[n]) { out[n] = buf[n]; ++n; }
+    out[n] = 0;
+    return (int)n;
+}
+
+// Milliseconds since the Unix epoch, from the boot RTC snapshot + uptime.
+static u64 nvp_now_ms()
+{
+    SystemTime t;
+    SystemClockNow(&t);
+    if (t.year < 1970) return 0;
+    // days-from-civil (Howard Hinnant), valid for Gregorian dates.
+    i64 y = t.year - (t.month <= 2 ? 1 : 0);
+    i64 era = (y >= 0 ? y : y - 399) / 400;
+    u32 yoe = (u32)(y - era * 400);
+    u32 doy = (u32)((153 * (t.month + (t.month > 2 ? -3 : 9)) + 2) / 5 + t.day - 1);
+    u32 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    i64 days = era * 146097 + (i64)doe - 719468;
+    return (u64)((days * 86400 + t.hour * 3600 + t.minute * 60 + t.second) * 1000ULL);
+}
+
+// Monotonic nanoseconds: the PIT runs at 100 Hz (TimerTicks()/100 == seconds).
+static u64 nvp_now_ns()
+{
+    return TimerTicks() * 10u * 1000u * 1000u;
+}
+
+static u64 g_nvp_rng_state = 0;
+static u64 nvp_random_u64()
+{
+    if (!g_nvp_rng_state) {
+        g_nvp_rng_state = read_tsc() ^ (TimerTicks() * 0x9E3779B97F4A7C15ULL);
+        if (!g_nvp_rng_state) g_nvp_rng_state = 0xD1B54A32D192ED03ULL;
+    }
+    // xorshift64*
+    u64 x = g_nvp_rng_state;
+    x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
+    g_nvp_rng_state = x;
+    return x * 0x2545F4914F6CDD1DULL;
+}
+
+static int nvp_argc() { return 1; }
+
+static int nvp_argv(int index, char* out, u64 cap)
+{
+    if (index != 0 || !out || cap < 2) return -1;
+    usize n = 0;
+    while (n + 1 < (usize)cap && g_nvpName[n]) { out[n] = g_nvpName[n]; ++n; }
+    out[n] = 0;
+    return (int)n;
+}
+
+static int nvp_env_get(const char* key, char* out, u64 cap)
+{
+    if (!key || !out || cap < 2) return -1;
+    const char* value = nullptr;
+    if (strncmp(key, "NOVAOS", 7) == 0) value = "1";
+    else if (strncmp(key, "PATH", 5) == 0) value = "\\NOVAOS";
+    else if (strncmp(key, "OS", 3) == 0) value = "NovaOS";
+    else if (strncmp(key, "HOME", 5) == 0) value = "N:\\";
+    else if (strncmp(key, "TEMP", 5) == 0) value = "N:\\TEMP";
+    if (!value) return -1;
+    usize n = 0;
+    while (n + 1 < (usize)cap && value[n]) { out[n] = value[n]; ++n; }
+    out[n] = 0;
+    return (int)n;
 }
 
 // --- ABI v3 -----------------------------------------------------------------
@@ -497,6 +640,21 @@ int NvpRunFile(const char* path)
     api.present_rect      = nvp_present_rect;
     api.set_small_font    = nvp_set_small_font;
     api.utf8_text_width   = nvp_utf8_text_width;
+
+    // --- ABI v4 -------------------------------------------------------------
+    api.write_file  = nvp_write_file;
+    api.create_file = nvp_create_file;
+    api.delete_file = nvp_delete_file;
+    api.create_dir  = nvp_create_dir;
+    api.file_size   = nvp_file_size;
+    api.file_exists = nvp_file_exists;
+    api.read_dir    = nvp_read_dir;
+    api.now_ms      = nvp_now_ms;
+    api.now_ns      = nvp_now_ns;
+    api.random_u64  = nvp_random_u64;
+    api.argc        = nvp_argc;
+    api.argv        = nvp_argv;
+    api.env_get     = nvp_env_get;
 
     NvpEntry entry = (NvpEntry)(void*)(img + h.entryOff);
     ShellPrint("nvp: '%s' image=%u B mem=%u B entry=+0x%x relocs=%u base=%p\n",

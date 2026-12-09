@@ -37,6 +37,7 @@ build_one() {
 build_one rust-browser nova-browser BROWSER.NVP
 build_one rust-office  nova-wordcraft WCRAFT.NVP
 build_one rust-hello   nova-hello   RHELLO.NVP
+build_one std-demo     nova-stddemo  STDDemo.NVP
 
 # Fault-injection images: one crash mode each, with 8.3 file names so the
 # FAT boot volume can address them directly.

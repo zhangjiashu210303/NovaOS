@@ -47,3 +47,7 @@ programs/rust-crash/target/
 
 # Rust NVP build outputs (word processor)
 programs/rust-office/target/
+
+# Rust standard library + std-demo build outputs
+programs/nova_std/target/
+programs/std-demo/target/

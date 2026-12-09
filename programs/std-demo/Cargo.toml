@@ -1,0 +1,17 @@
+[package]
+name = "nova-stddemo"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "nova-stddemo"
+path = "src/main.rs"
+
+[dependencies]
+std = { package = "nova_std", path = "../nova_std" }
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = false
+strip = true

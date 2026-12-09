@@ -1,0 +1,19 @@
+[package]
+name = "nova_std"
+version = "0.1.0"
+edition = "2021"
+description = "NovaOS native Rust standard library, backed by the NVP ABI"
+
+# The crate is named `std` on purpose: a NovaOS program declares
+# `std = { package = "nova_std", path = "..." }` and then writes ordinary
+# `use std::fs; println!(...)` code.  No PE, no CRT, no Windows shim.
+[lib]
+name = "std"
+path = "src/lib.rs"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+codegen-units = 1
+lto = false
+strip = true

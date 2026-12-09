@@ -196,6 +196,24 @@ powershell -ExecutionPolicy Bypass -File tools\update-usb.ps1
   `esp/NOVAOS`, and runs `tools/check_pe_imports.py` over its import table.
   `RUSTSTD.EXE` exercises native TLS, command line, environment, threads,
   `Mutex`/`Condvar`/`Once`, and file I/O on the writable `N:` RAM drive.
+- **`programs/nova_std` — the native Rust standard library.**  This crate is
+  deliberately named `std` (`[lib] name = "std"`).  A program declares
+  `std = { package = "nova_std", path = "../nova_std" }` and then writes
+  *ordinary Rust*: `use std::fs; println!(...); Vec::new()`.  It is `#![no_std]`
+  for `x86_64-unknown-none` — no PE, no CRT, no libc.  It re-exports the full
+  upstream `core` and `alloc` (`vec`, `string`, `boxed`, `rc`, `collections`,
+  `fmt`, `iter`, `cmp`, …) and implements the OS-backed modules on top of the
+  NVP ABI: `io` (Read/Write/Error/stdout/stderr), `fs` (File, read/write,
+  read_to_string, metadata, read_dir), `path`, `time` (Instant/SystemTime),
+  `env`, `process`, `thread`, `sync` (Mutex/RwLock/Arc/Once/atomics) and `net`.
+  This is the substrate that lets large Rust codebases (WordCraft-class) be
+  ported as native NVP programs by resetting only their UI layer.  It is built
+  by the ABI-v4 kernel additions in `kernel/nvp.{h,cpp}` (writable filesystem,
+  wall clock, monotonic clock, RNG, args/env appended at stable offsets).
+- **`programs/std-demo` (`STDDemo.NVP`)** is the proof: a normal `use std::…`
+  program covering collections, file I/O, `Read`/`Write`, `path`, `env`,
+  `time`, `sync` and `println!`, shipped as a 40 KB NVP image.  Verified in QEMU:
+  `std-demo: println! works, sum=140` → `exited (code 0)`.
 
 The compatibility layer now provides a real x64 TEB/PEB (`kernel/teb.cpp`),
 loader TLS (`.tls` directory, `_tls_index`, TLS callbacks), per-thread

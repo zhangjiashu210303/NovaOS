@@ -59,7 +59,11 @@ enum : u32 {
     //     render a real document or web page with the same primitives the
     //     window manager uses.  Every v2 entry keeps its offset: old images
     //     read `version` and only touch the first 160 bytes.
-    NVP_ABI_VERSION = 3,
+    // v4: appends the writable filesystem, wall clock, randomness and
+    //     process args/env — the substrate a Rust `std` compatibility layer
+    //     needs so large programs (WordCraft-class) can run as native NVP
+    //     images.  Again every old entry keeps its offset.
+    NVP_ABI_VERSION = 4,
     NVP_HEADER_SIZE = 64,
 };
 
@@ -132,6 +136,29 @@ struct NvpApi {
     void (*present_rect)(i32 x, i32 y, i32 w, i32 h);                       // 0x120
     void (*set_small_font)(bool on);                                        // 0x128
     int  (*utf8_text_width)(const char* s, int scale);                      // 0x130
+
+    // --- ABI v4: std substrate --------------------------------------------
+    // Writable filesystem (backed by the kernel RamFs).  Return codes are
+    // 0 on success and negative on failure; size/exists have their own
+    // documented sentinel values.
+    int  (*write_file)(const char* path, const char* data, u64 len,          // 0x138
+                       bool append);
+    int  (*create_file)(const char* path);                                  // 0x140
+    int  (*delete_file)(const char* path);                                  // 0x148
+    int  (*create_dir)(const char* path);                                   // 0x150
+    i64  (*file_size)(const char* path);                                    // 0x158  -1 if absent
+    int  (*file_exists)(const char* path);                                  // 0x160
+    int  (*read_dir)(const char* path, char* out, u64 cap);                  // 0x168  entries written
+    // Wall clock, milliseconds since the Unix epoch (real RTC at boot).
+    u64  (*now_ms)();                                                       // 0x170
+    // Monotonic nanoseconds for std::time::Instant.
+    u64  (*now_ns)();                                                       // 0x178
+    // Deterministic pseudo-random stream, seeded from boot time + rdtsc.
+    u64  (*random_u64)();                                                   // 0x180
+    // Process arguments / environment (a fixed set for NVP programs).
+    int  (*argc)();                                                         // 0x188
+    int  (*argv)(int index, char* out, u64 cap);                            // 0x190
+    int  (*env_get)(const char* key, char* out, u64 cap);                   // 0x198
 };
 
 typedef void (*NvpEntry)(const NvpApi* api);
