@@ -3,6 +3,7 @@
 #include "serial.h"
 #include "pe.h"
 #include "ring.h"
+#include "nvp.h"
 
 #pragma pack(push, 1)
 struct IdtGate {
@@ -30,6 +31,12 @@ struct IdtPointer {
 static IdtPointer g_idtr;
 static volatile u64 g_ticks = 0;
 
+// Emergency stack for the faults that can be *caused* by a broken stack.
+// Without IST a stack overflow faults again while pushing the exception frame,
+// escalates to a double fault and resets the machine; with IST2 the page fault
+// is delivered on a known-good stack, so the loader can unwind the program.
+alignas(16) static u8 g_faultStack[16 * 1024];
+
 static void set_gate(u8 vector, u64 handler, u8 dpl = 0, u8 ist = 0)
 {
     IdtGate& g = g_idt[vector];
@@ -41,6 +48,11 @@ static void set_gate(u8 vector, u64 handler, u8 dpl = 0, u8 ist = 0)
     g.offset_mid = (u16)((handler >> 16) & 0xFFFF);
     g.offset_high = (u32)((handler >> 32) & 0xFFFFFFFF);
     g.reserved = 0;
+}
+
+void IdtSetVector(u8 vector, u64 handler)
+{
+    set_gate(vector, handler);
 }
 
 void IdtInit()
@@ -55,6 +67,11 @@ void IdtInit()
     // RingProbe() temporarily points RSP0 at a private stack for the trap
     // frame.  (RSP0 only works because Tss is packed to architectural offsets.)
     set_gate(0x80, (u64)(usize)&isr128, 3, 0);
+    // #DF and #PF run on IST2 (see g_faultStack).
+    if (Tss* tss = GdtTss())
+        tss->ist[1] = (u64)(usize)&g_faultStack[sizeof(g_faultStack) - 16];
+    set_gate(8, isr_stub_table[8], 0, 2);
+    set_gate(14, isr_stub_table[14], 0, 2);
     serial_printf("IDT: gate80 sel=%x flags=%x off=%p\n",
                   g_idt[0x80].selector, g_idt[0x80].flags,
                   (void*)(usize)((u64)g_idt[0x80].offset_high << 32 |
@@ -150,9 +167,12 @@ void ExceptionHandler(InterruptRegs* regs)
     // unwound back to the ring-0 driver; it never halts the kernel.
     if (RingHandleFault(regs))
         return;              // not reached (longjmp)
-    // A loaded program may be able to recover: unwind it and keep the desktop
-    // alive.  Everything else (kernel faults, faults before any program ran)
-    // still halts, because there is no safe state to return to.
+    // A running native NVP program is unwound back to its loader.
+    if (NvpHandleFault(regs))
+        return;              // not reached (longjmp)
+    // A loaded PE program may be able to recover: unwind it and keep the
+    // desktop alive.  Everything else (kernel faults, faults before any
+    // program ran) still halts, because there is no safe state to return to.
     if (PeHandleFault(regs))
         return;
     cpu_halt();

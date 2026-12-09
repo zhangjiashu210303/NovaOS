@@ -1,0 +1,422 @@
+#include "nvp.h"
+#include "paging.h"
+#include "heap.h"
+#include "fs.h"
+#include "heap.h"
+#include "shell.h"
+#include "serial.h"
+#include "format.h"
+#include "gpu.h"
+#include "idt.h"
+#include "keyboard.h"
+#include "net.h"
+
+// The single source of truth for the on-disk signature.  Note it does not
+// begin with 'M','Z' and contains no 'PE\0\0' — an NVP image can never be
+// mistaken for, or routed into, the PE loader.
+static const u8 kNvpMagic[8] = { NVP_MAGIC_BYTES };
+
+// Largest image we are willing to map (guards against a corrupt header).
+static const u32 kNvpMaxMem = 32u * 1024u * 1024u;
+
+static volatile bool g_nvpRunning = false;
+static NvpEntry g_nvpEntry = nullptr;
+static const NvpApi* g_nvpApiPtr = nullptr;
+
+// Entered on the program's private stack; `stack_call` cannot pass arguments.
+static void nvp_entry_thunk()
+{
+    if (g_nvpEntry && g_nvpApiPtr)
+        g_nvpEntry(g_nvpApiPtr);
+}
+static volatile u32  g_nvpFaultVec = 0;
+static char  g_nvpFault[96] = "";
+static char  g_nvpName[32]  = "PROGRAM.NVP";
+static int   g_nvpExit = 0;
+alignas(16) static u8 g_nvpJmp[80];      // pe_setjmp buffer (10 x u64)
+
+int         NvpLastExit()  { return g_nvpExit; }
+const char* NvpLastFault() { return g_nvpFault; }
+
+bool NvpIsImage(const void* data, usize size)
+{
+    if (!data || size < sizeof(kNvpMagic))
+        return false;
+    return memcmp(data, kNvpMagic, sizeof(kNvpMagic)) == 0;
+}
+
+// ---------------------------------------------------------------------------
+// Native API implementation.  These are the only entry points a program can
+// reach: no Win32, no CRT, no DLL resolution happens anywhere on this path.
+// ---------------------------------------------------------------------------
+static void nvp_print(const char* s)
+{
+    if (s)
+        ShellPrint("%s", s);
+}
+
+static void nvp_print_int(i64 v)
+{
+    char buf[32];
+    format(buf, sizeof(buf), "%lld", v);
+    ShellPrint("%s", buf);
+}
+
+static void nvp_exit(int code)
+{
+    g_nvpExit = code;
+    g_nvpRunning = false;
+    pe_longjmp(g_nvpJmp, 1);       // back to NvpRunFile's setjmp
+}
+
+static u64 nvp_ticks()
+{
+    return TimerTicks();
+}
+
+static void* nvp_alloc(u64 size)
+{
+    if (!size || size > kNvpMaxMem)
+        return nullptr;
+    return kmalloc((usize)size, 16);
+}
+
+static void nvp_free(void* p)
+{
+    if (p)
+        kfree(p);
+}
+
+static int nvp_width()  { return (int)GpuWidth(); }
+static int nvp_height() { return (int)GpuHeight(); }
+static u32 nvp_color(u8 r, u8 g, u8 b) { return GpuColor(r, g, b); }
+
+static void nvp_fill(i32 x, i32 y, i32 w, i32 h, u32 c)
+{
+    if (w > 0 && h > 0)
+        GpuFillRect((int)x, (int)y, (int)w, (int)h, c);
+}
+
+// --- ABI v2 -----------------------------------------------------------------
+static void nvp_text(const char* s, i32 x, i32 y, u32 fg, int scale)
+{
+    if (!s || !*s)
+        return;
+    if (scale < 1) scale = 1;
+    if (scale > 4) scale = 4;
+    GpuDrawText(s, (int)x, (int)y, fg, scale);
+}
+
+static int nvp_text_width(const char* s, int scale)
+{
+    if (!s) return 0;
+    if (scale < 1) scale = 1;
+    if (scale > 4) scale = 4;
+    return GpuTextWidth(s, scale);
+}
+
+static int nvp_text_height(int scale)
+{
+    if (scale < 1) scale = 1;
+    if (scale > 4) scale = 4;
+    return GpuTextHeight(scale);
+}
+
+static void nvp_clear(u32 c) { GpuClear(c); }
+static void nvp_present()    { GpuPresent(); }
+static int  nvp_key()
+{
+    int c = KeyboardGetChar();
+    if (c >= 0)
+        return c;
+    // Special keys are reported as 0x100 + the semantic code used by the shell
+    // (1=Left 2=Right 3=Up 4=Down 5=Home 6=End 7=Del 8=PgUp 9=PgDn).
+    int sp = KeyboardGetSpecial();
+    if (sp > 0)
+        return 0x100 + sp;
+    return -1;
+}
+
+static void nvp_sleep(u32 ms)
+{
+    // The PIT runs at 100 Hz, so one tick is 10 ms.
+    u64 ticks = (u64)ms / 10u;
+    if (!ticks) ticks = 1;
+    u64 deadline = TimerTicks() + ticks;
+    while (TimerTicks() < deadline)
+        ;
+}
+
+static int nvp_http_get(const char* host, const char* path, char* out, u64 cap)
+{
+    if (!host || !*host || !out || cap < 2)
+        return -1;
+    if (!NetHttpGet(host, path && *path ? path : "/", out, (usize)cap))
+        return -1;
+    usize n = 0;
+    while (n + 1 < (usize)cap && out[n])
+        ++n;
+    return (int)n;
+}
+
+static int nvp_read_file(const char* path, char* out, u64 cap)
+{
+    if (!path || !*path || !out || cap < 2 || !FsReady())
+        return -1;
+    usize got = FsReadFile(path, out, (usize)cap - 1);
+    out[got] = 0;
+    return (int)got;
+}
+
+bool NvpHandleFault(InterruptRegs* regs)
+{
+    if (!g_nvpRunning || !regs)
+        return false;
+    g_nvpRunning = false;
+    g_nvpFaultVec = (u32)regs->vector;
+
+    if (regs->vector == 14)
+        format(g_nvpFault, sizeof(g_nvpFault),
+               "page fault rip=%p cr2=%p",
+               (void*)(usize)regs->rip, (void*)(usize)read_cr2());
+    else
+        format(g_nvpFault, sizeof(g_nvpFault),
+               "exception %u rip=%p err=%p",
+               (u32)regs->vector, (void*)(usize)regs->rip,
+               (void*)(usize)regs->error);
+
+    g_nvpExit = -(int)(0x100 + (g_nvpFaultVec & 0xFF));
+    serial_printf("NVP: fault '%s' %s\n", g_nvpName, g_nvpFault);
+
+    // Exception gates clear IF; pe_longjmp only restores GP registers.
+    cpu_sti();
+    pe_longjmp(g_nvpJmp, 2);
+    return true;   // not reached
+}
+
+int NvpRunFile(const char* path)
+{
+    if (!FsReady()) {
+        ShellPrint("nvp: no file system available\n");
+        return -1;
+    }
+    if (!path || !path[0]) {
+        ShellPrint("nvp: no file name\n");
+        return -1;
+    }
+
+    usize fsize = FsFileSize(path);
+    if (fsize < NVP_HEADER_SIZE) {
+        ShellPrint("nvp: '%s' is too small to be an NVP image\n", path);
+        return -2;
+    }
+
+    u8* file = (u8*)kmalloc(fsize, 16);
+    if (!file) {
+        ShellPrint("nvp: out of memory reading '%s'\n", path);
+        return -3;
+    }
+    usize got = FsReadFile(path, file, fsize);
+    if (got < NVP_HEADER_SIZE) {
+        kfree(file);
+        ShellPrint("nvp: short read on '%s'\n", path);
+        return -4;
+    }
+
+    NvpHeader h;
+    memcpy(&h, file, sizeof(h));
+
+    if (!NvpIsImage(h.magic, sizeof(h.magic))) {
+        kfree(file);
+        // Explicitly call out a PE image so the user understands the format
+        // split instead of seeing a generic "bad magic".
+        if (h.magic[0] == 'M' && h.magic[1] == 'Z')
+            ShellPrint("nvp: '%s' is a PE/EXE image; this loader runs .NVP only\n", path);
+        else
+            ShellPrint("nvp: '%s' has a bad NVP signature\n", path);
+        return -5;
+    }
+    if (h.headerSize != NVP_HEADER_SIZE || h.abiVersion < 1 ||
+        h.abiVersion > NVP_ABI_VERSION) {
+        kfree(file);
+        ShellPrint("nvp: unsupported header (hdr=%u abi=%u)\n",
+                   h.headerSize, h.abiVersion);
+        return -6;
+    }
+    if (h.imageSize > got - NVP_HEADER_SIZE) {
+        kfree(file);
+        ShellPrint("nvp: truncated image (%u > %u available)\n",
+                   h.imageSize, (u32)(got - NVP_HEADER_SIZE));
+        return -7;
+    }
+    if (h.memSize < h.imageSize || h.memSize > kNvpMaxMem || !h.memSize) {
+        kfree(file);
+        ShellPrint("nvp: invalid memSize (%u, image=%u)\n", h.memSize, h.imageSize);
+        return -8;
+    }
+    if (h.entryOff >= h.memSize) {
+        kfree(file);
+        ShellPrint("nvp: entry point outside image\n");
+        return -9;
+    }
+
+    // A fixed-base image was linked for one exact address and carries no
+    // relocation list; everything else is position independent and gets its
+    // absolute slots patched below.
+    u64 fixedBase = 0;
+    if (h.flags & ~(u32)NVP_FLAG_FIXED_BASE) {
+        kfree(file);
+        ShellPrint("nvp: unsupported image flags %x\n", h.flags);
+        return -10;
+    }
+    if (h.flags & NVP_FLAG_FIXED_BASE) {
+        fixedBase = h.reserved;
+        if (fixedBase < 0x100000ULL ||
+            fixedBase + (u64)h.memSize > 0x100000000ULL) {
+            kfree(file);
+            ShellPrint("nvp: bad fixed load address %p\n", (void*)(usize)fixedBase);
+            return -11;
+        }
+    }
+
+    u8* img;
+    if (fixedBase) {
+        img = (u8*)(usize)fixedBase;
+        memset(img, 0, h.memSize);
+        memcpy(img, file + NVP_HEADER_SIZE, h.imageSize);
+    } else {
+        img = (u8*)kmalloc(h.memSize, 16);
+        if (!img) {
+            kfree(file);
+            ShellPrint("nvp: out of memory mapping %u bytes\n", h.memSize);
+            return -10;
+        }
+        memset(img, 0, h.memSize);
+        memcpy(img, file + NVP_HEADER_SIZE, h.imageSize);
+    }
+
+    // NVP relocations: a u32 image offset per entry, with the load base added
+    // to the eight bytes at that offset.
+    u32 relocCount = 0;
+    if (!fixedBase) {
+        relocCount = (u32)(h.reserved >> 32);
+        u32 relocOff = (u32)(h.reserved & 0xFFFFFFFFu);
+        if (relocCount) {
+            u64 need = (u64)relocOff + (u64)relocCount * 4u;
+            if (relocOff < (u64)NVP_HEADER_SIZE + h.imageSize || need > (u64)got) {
+                kfree(file);
+                ShellPrint("nvp: bad relocation table (off=%u count=%u)\n",
+                           relocOff, relocCount);
+                return -12;
+            }
+            u64 base = (u64)(usize)img;
+            for (u32 i = 0; i < relocCount; ++i) {
+                u32 off = 0;
+                memcpy(&off, file + relocOff + (usize)i * 4u, 4);
+                if ((u64)off + 8u > h.memSize) {
+                    kfree(file);
+                    ShellPrint("nvp: relocation %u outside image\n", i);
+                    return -13;
+                }
+                u64 v = 0;
+                memcpy(&v, img + off, 8);
+                v += base;
+                memcpy(img + off, &v, 8);
+            }
+        }
+    }
+    kfree(file);
+
+    // Program name: prefer the header field, fall back to the file basename.
+    int ni = 0;
+    for (; ni < 23 && h.name[ni]; ++ni)
+        g_nvpName[ni] = h.name[ni];
+    g_nvpName[ni] = 0;
+    if (!g_nvpName[0]) {
+        const char* base = path;
+        for (const char* p = path; *p; ++p)
+            if (*p == '\\' || *p == '/')
+                base = p + 1;
+        int k = 0;
+        for (; k < 31 && base[k]; ++k)
+            g_nvpName[k] = base[k];
+        g_nvpName[k] = 0;
+    }
+
+    static NvpApi api;
+    api.size      = (u32)sizeof(NvpApi);
+    api.version   = NVP_ABI_VERSION;
+    api.print     = nvp_print;
+    api.print_int = nvp_print_int;
+    api.exit      = nvp_exit;
+    api.ticks     = nvp_ticks;
+    api.alloc     = nvp_alloc;
+    api.free      = nvp_free;
+    api.width     = nvp_width;
+    api.height    = nvp_height;
+    api.color     = nvp_color;
+    api.fill      = nvp_fill;
+    api.text        = nvp_text;
+    api.text_width  = nvp_text_width;
+    api.text_height = nvp_text_height;
+    api.clear       = nvp_clear;
+    api.present     = nvp_present;
+    api.key         = nvp_key;
+    api.sleep       = nvp_sleep;
+    api.http_get    = nvp_http_get;
+    api.read_file   = nvp_read_file;
+
+    NvpEntry entry = (NvpEntry)(void*)(img + h.entryOff);
+    ShellPrint("nvp: '%s' image=%u B mem=%u B entry=+0x%x relocs=%u base=%p\n",
+               g_nvpName, h.imageSize, h.memSize, h.entryOff, relocCount,
+               (void*)(usize)(fixedBase ? fixedBase : (u64)(usize)img));
+
+    g_nvpExit = 0;
+    g_nvpFault[0] = 0;
+    g_nvpFaultVec = 0;
+    g_nvpRunning = true;
+
+    // Two guard regions make the isolation real rather than nominal:
+    //   * the first 2 MiB is unmapped, so a null pointer write faults instead
+    //     of silently scribbling over low memory;
+    //   * the program gets its own stack with a 2 MiB unmapped page below it,
+    //     so unbounded recursion lands in the guard and is caught by the
+    //     recovery point instead of overwriting the shell's stack.
+    PagingSetPresent(0, 2ULL << 20, false);
+    void* stackBase = kmalloc(4ULL << 20, 2ULL << 20);
+    u64 stackTop = 0;
+    if (stackBase) {
+        u64 guard = (u64)(usize)stackBase;
+        PagingSetPresent(guard, 2ULL << 20, false);
+        stackTop = guard + (4ULL << 20) - 64;
+    }
+
+    g_nvpEntry = entry;
+    g_nvpApiPtr = &api;
+
+    int how = pe_setjmp(g_nvpJmp);
+    if (how == 0) {
+        if (stackTop)
+            stack_call(stackTop, &nvp_entry_thunk);  // hand over the ABI table
+        else
+            entry(&api);
+    }
+    g_nvpRunning = false;
+
+    PagingSetPresent(0, 2ULL << 20, true);
+    if (stackBase) {
+        PagingSetPresent((u64)(usize)stackBase, 2ULL << 20, true);
+        kfree(stackBase);
+    }
+
+    if (how == 2)
+        ShellPrint("nvp: '%s' crashed (%s); terminated\n", g_nvpName, g_nvpFault);
+    else
+        ShellPrint("nvp: '%s' exited (code %d)\n", g_nvpName, g_nvpExit);
+
+    // A fixed-base image is mapped at its link address, not taken from the
+    // heap, so only dynamically placed images may be freed here.
+    if (!fixedBase)
+        kfree(img);
+    return how == 2 ? -11 : 0;
+}

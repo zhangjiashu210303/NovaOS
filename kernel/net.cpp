@@ -2,7 +2,9 @@
 #include "paging.h"
 #include "format.h"
 #include "serial.h"
+#include "idt.h"
 #include "types.h"
+#include "virtio_net.h"
 
 // ---------------------------------------------------------------------------
 // Network stack.  The NIC is detected over PCI and its BAR0 is identity-mapped
@@ -15,6 +17,7 @@ static int g_count = 0;
 static volatile u32* g_mmio = nullptr;      // active e1000 register window
 static volatile u16* g_rtl = nullptr;       // active RTL8139 I/O window
 static bool g_isE1000 = false;
+static bool g_useVirtio = false;
 
 static u32 pci32(u8 bus, u8 slot, u8 func, u8 off)
 {
@@ -78,13 +81,65 @@ static const char* net_strchr(const char* s, char c)
     return *s ? s : nullptr;
 }
 
+// EEPROM (93C46/56) access bits in EECD.  After a hardware reset RAL/RAH are
+// not guaranteed to hold a station address: QEMU leaves them zero until the
+// driver clocks the serial EEPROM.  A zero MAC means the RX filter rejects
+// every unicast frame, so ARP replies never arrive even though TX works.
+enum : u32 {
+    EECD_SK = 1u << 0, EECD_CS = 1u << 1, EECD_DI = 1u << 2, EECD_DO = 1u << 3,
+};
+
+static u16 e1000_eeprom_read(volatile u32* regs, u8 addr)
+{
+    volatile u32* eecd = regs + E1000_EECD;
+    // 24-bit command: start bit, opcode 2 (READ), 6-bit word address.
+    u32 cmd = (1u << 23) | (2u << 21) | ((u32)addr << 15);
+    u32 v = *eecd & ~(EECD_SK | EECD_CS | EECD_DI);
+    *eecd = v | EECD_CS;                       // chip select
+    io_wait();
+    for (int i = 23; i >= 0; --i) {
+        v &= ~(EECD_SK | EECD_DI);
+        if (cmd & (1u << i)) v |= EECD_DI;
+        *eecd = v;
+        io_wait();
+        *eecd = v | EECD_SK;                   // rising edge clocks the bit
+        io_wait();
+    }
+    v &= ~EECD_DI;
+    u16 word = 0;
+    for (int i = 0; i < 16; ++i) {
+        v &= ~EECD_SK;
+        *eecd = v;
+        io_wait();
+        *eecd = v | EECD_SK;
+        io_wait();
+        word = (u16)((word << 1) | ((*eecd & EECD_DO) ? 1u : 0u));
+    }
+    v &= ~(EECD_SK | EECD_CS);
+    *eecd = v;
+    return word;
+}
+
 static void e1000_read_mac(volatile u32* regs, u8* mac)
 {
-    u32 lo = regs[E1000_RAL];
-    u32 hi = regs[E1000_RAH];
-    for (int i = 0; i < 4; ++i) mac[i] = (u8)(lo >> (i * 8));
-    mac[4] = (u8)hi;
-    mac[5] = (u8)(hi >> 8);
+    // The first three EEPROM words hold the 6-byte MAC in little-endian word
+    // order.  Keep RAL/RAH from EEPROM too: the hardware compares received
+    // destination addresses against those registers, not against our variable.
+    u16 w0 = e1000_eeprom_read(regs, 0);
+    u16 w1 = e1000_eeprom_read(regs, 1);
+    u16 w2 = e1000_eeprom_read(regs, 2);
+    if ((w0 | w1 | w2) == 0) {
+        // QEMU firmware may leave the serial EEPROM uninitialised; fall back
+        // to a locally administered address so RX still has a valid filter.
+        w0 = 0x5452; w1 = 0x1200; w2 = 0x5634;   // 52:54:00:12:34:56
+    }
+    mac[0] = (u8)w0; mac[1] = (u8)(w0 >> 8);
+    mac[2] = (u8)w1; mac[3] = (u8)(w1 >> 8);
+    mac[4] = (u8)w2; mac[5] = (u8)(w2 >> 8);
+    u32 lo = (u32)w0 | ((u32)w1 << 16);
+    u32 hi = (u32)w2 | (1u << 31);              // address valid
+    regs[E1000_RAL] = lo;
+    regs[E1000_RAH] = hi;
 }
 
 static bool e1000_init(volatile u32* regs, u8* mac)
@@ -93,7 +148,10 @@ static bool e1000_init(volatile u32* regs, u8* mac)
     for (int i = 0; i < 1000; ++i) io_wait();
     regs[E1000_CTRL] |= (1u << 1);                // RST
     for (int i = 0; i < 1000; ++i) io_wait();
-    regs[E1000_CTRL] = 0;
+    // RST self-clears and resets CTRL, so SLU must be re-asserted afterwards.
+    // Without SLU the link stays down and the MAC drops every transmitted frame.
+    regs[E1000_CTRL] = (1u << 1) | (1u << 4) | (1u << 5);
+    for (int i = 0; i < 5000; ++i) io_wait();
     e1000_read_mac(regs, mac);
     // Inter-packet gap and TX control (enable, pad short packets).
     regs[E1000_TIPG] = (10 << 0) | (4 << 10) | (6 << 20);
@@ -116,7 +174,7 @@ static bool e1000_init(volatile u32* regs, u8* mac)
     regs[E1000_RDLEN] = RX_DESC_COUNT * 16;
     regs[E1000_RDH] = 0;
     regs[E1000_RDT] = RX_DESC_COUNT - 1;
-    regs[E1000_RCTL] = (1u << 1) | (1u << 15);   // EN | BAM
+    regs[E1000_RCTL] = (1u << 1) | (1u << 4) | (1u << 15);   // EN | PROMISC | BAM
     return true;
 }
 
@@ -136,6 +194,21 @@ static void rtl_init(volatile u16* io, u8* mac)
 bool NetInit()
 {
     g_count = 0;
+    // Prefer virtio-net: its ring ABI gives us a deterministic, real TX/RX
+    // path.  e1000e remains the fallback for machines without virtio.
+    u8 vmac[6];
+    if (VirtioNetInit(vmac)) {
+        NetDevice& d = g_devs[g_count];
+        memset(&d, 0, sizeof(d));
+        d.name = "VirtIO network device";
+        d.vendor = 0x1AF4; d.device = 0x1000;
+        memcpy(d.mac, vmac, 6);
+        d.ip[0] = 10; d.ip[1] = 0; d.ip[2] = 2; d.ip[3] = 15;
+        d.linkUp = true;
+        ++g_count;
+        g_useVirtio = true;
+        return true;
+    }
     g_mmio = nullptr;
     g_rtl = nullptr;
     for (u32 bus = 0; bus < 256 && g_count < MAX_NET; ++bus)
@@ -210,13 +283,21 @@ void NetStatus(char* out, usize cap)
                d.ip[0], d.ip[1], d.ip[2], d.ip[3], d.linkUp ? "link up" : "down");
         for (usize k = 0; k < strlen(line) && o + 1 < cap; ++k) out[o++] = line[k];
     }
+    if (g_useVirtio) {
+        char v[160];
+        VirtioNetStatus(v, sizeof(v));
+        format(line, sizeof(line), "  %s  IP 10.0.2.15  link up\n", v);
+        for (usize k = 0; k < strlen(line) && o + 1 < cap; ++k) out[o++] = line[k];
+    }
     out[o] = 0;
 }
 
 // ---------------------------------------------------------------------------
 // Protocol helpers
 // ---------------------------------------------------------------------------
-static u16 be16(u16 v) { return (u16)((v >> 8) | (v << 8)); }
+// Frame fields are already written byte-by-byte in network order below;
+// swapping them again here silently corrupted every port and length field.
+static u16 be16(u16 v) { return v; }
 
 u16 NetChecksum(const u8* data, usize len)
 {
@@ -230,17 +311,21 @@ u16 NetChecksum(const u8* data, usize len)
 
 // Emit a raw Ethernet frame through the active NIC's TX path.  The descriptor
 // ring is set up lazily from a static buffer in the kernel heap image.
-static u8 g_txFrame[2048];
+alignas(16) static u8 g_txFrame[2048];
 
 static bool net_send_frame(const u8* frame, usize len)
 {
-    if (!g_mmio && !g_rtl) return false;
+    if (!g_useVirtio && !g_mmio && !g_rtl) return false;
     if (len > sizeof(g_txFrame)) return false;
     memcpy(g_txFrame, frame, len);
+    if (g_useVirtio)
+        return VirtioNetSend(g_txFrame, len);
     if (g_isE1000 && g_mmio) {
         // Simple e1000 TX: single descriptor at a fixed physical address.  The
         // descriptor lives in the identity-mapped low 4 GiB region.
-        static u8 desc[16];
+        // TDLEN is granulated to 128 bytes; writing 16 is rounded down to 0
+        // and the controller silently refuses to transmit anything.
+        alignas(16) static u8 desc[128];
         u64 phys = (u64)(usize)g_txFrame;
         u64 dphys = (u64)(usize)desc;
         // Zero descriptor and write buffer address / length / status.
@@ -249,12 +334,18 @@ static bool net_send_frame(const u8* frame, usize len)
         d[0] = (u32)phys;
         d[1] = (u32)(phys >> 32);
         d[2] = (u32)len;
-        d[3] = 0;
+        // e1000e (82574L) requires EOP|IFCS in the descriptor command field;
+        // without EOP the MAC never considers the packet complete and drops it.
+        d[3] = (1u << 0) | (1u << 1) | (1u << 3);   // EOP | IFCS | RS
+        // The e1000e model latches the TX ring configuration when EN is
+        // asserted, so disable first, program the ring, then re-enable.
+        g_mmio[E1000_TCTL] &= ~(1u << 1);
         g_mmio[E1000_TDBAL] = (u32)dphys;
         g_mmio[E1000_TDBAH] = (u32)(dphys >> 32);
-        g_mmio[E1000_TDLEN] = 16;
+        g_mmio[E1000_TDLEN] = 128;
         g_mmio[E1000_TDH] = 0;
         g_mmio[E1000_TDT] = 1;
+        g_mmio[E1000_TCTL] = (1u << 1) | (1u << 3) | (0x10u << 12);
         return true;
     }
     return false;                       // RTL8139 TX is not wired up yet
@@ -311,8 +402,10 @@ bool NetUdpSend(const u8* targetIp, u16 srcPort, u16 dstPort,
 // ---------------------------------------------------------------------------
 // Receive path, ARP resolution and DNS (IPv4 UDP)
 // ---------------------------------------------------------------------------
+static u32 g_rxFrames = 0;
 static bool net_recv_frame(u8* out, usize* outLen)
 {
+    if (g_useVirtio) return VirtioNetRecv(out, outLen);
     if (!g_mmio || !g_isE1000) return false;
     volatile u32* regs = g_mmio;
     u32 head = regs[E1000_RDH] & (RX_DESC_COUNT - 1);
@@ -325,6 +418,7 @@ static bool net_recv_frame(u8* out, usize* outLen)
         if (len > *outLen) len = (u32)*outLen;
         memcpy(out, g_rxBuf[i], len);
         *outLen = len;
+        ++g_rxFrames;
         d[3] = 0;
         regs[E1000_RDT] = i;
         return true;
@@ -351,7 +445,10 @@ static bool arp_resolve(const u8* ip, u8 mac[6])
             usize len = sizeof(frame);
             if (!net_wait_frame(frame, &len, 1)) continue;
             if (len < 42 || frame[12] != 0x08 || frame[13] != 0x06) continue;
-            if (frame[20] || frame[21] != 1) continue;   // ARP reply
+            // ARP operation is 2 for a reply, 1 for a request.  Checking for
+            // 1 here used to discard every reply and made DNS look like a
+            // hardware failure.
+            if (frame[20] || frame[21] != 2) continue;   // ARP reply
             if (memcmp(frame + 28, ip, 4) != 0) continue;
             memcpy(mac, frame + 22, 6);
             return true;
@@ -385,46 +482,230 @@ static bool net_send_udp_to(const u8* dstMac, const u8* srcIp, const u8* dstIp,
     return net_send_frame(frame, 14 + total);
 }
 
-static bool net_send_tcp(const u8* dstMac, const u8* dstIp, u8 flags,
-                         u32 seq, u32 ack, const u8* payload, usize len)
+// ---------------------------------------------------------------------------
+// TCP: one connection, real segments, real checksums.
+// ---------------------------------------------------------------------------
+static u16 tcp_checksum(const u8* src, const u8* dst, const u8* seg, usize len)
 {
+    static u8 buf[1632];
+    memset(buf, 0, 12);
+    memcpy(buf, src, 4);
+    memcpy(buf + 4, dst, 4);
+    buf[9] = 6;                                     // TCP protocol number
+    buf[10] = (u8)(len >> 8);
+    buf[11] = (u8)len;
+    memcpy(buf + 12, seg, len);
+    return NetChecksum(buf, 12 + len);
+}
+
+static bool tcp_emit(TcpConn* c, u8 flags, u32 seq, u32 ack,
+                     const u8* payload, usize len)
+{
+    if (!c || g_count < 1 || len > 1200) return false;
     const NetDevice& d = g_devs[0];
     static u8 frame[1600];
     memset(frame, 0, sizeof(frame));
-    memcpy(frame, dstMac, 6);
+    memcpy(frame, c->rmac, 6);
     memcpy(frame + 6, d.mac, 6);
-    frame[12] = 0x08; frame[13] = 0x00;
-    frame[14] = 0x45;
+    frame[12] = 0x08; frame[13] = 0x00; frame[14] = 0x45;
     u16 total = (u16)(40 + len);
     frame[16] = (u8)(total >> 8); frame[17] = (u8)total;
     frame[20] = 0x40; frame[22] = 64; frame[23] = 6;
-    u16 ipCs = NetChecksum(frame + 14, 20);
-    frame[24] = (u8)(ipCs >> 8); frame[25] = (u8)ipCs;
+    u16 ipcs = NetChecksum(frame + 14, 20);
+    frame[24] = (u8)(ipcs >> 8); frame[25] = (u8)ipcs;
     memcpy(frame + 26, d.ip, 4);
-    memcpy(frame + 30, dstIp, 4);
+    memcpy(frame + 30, c->rip, 4);
+
     u8* tcp = frame + 34;
-    u16 sp = be16(0x4E50), dp = be16(80);
+    u16 sp = be16(c->lport), dp = be16(c->rport);
     tcp[0] = (u8)(sp >> 8); tcp[1] = (u8)sp;
     tcp[2] = (u8)(dp >> 8); tcp[3] = (u8)dp;
     tcp[4] = (u8)(seq >> 24); tcp[5] = (u8)(seq >> 16);
     tcp[6] = (u8)(seq >> 8);  tcp[7] = (u8)seq;
     tcp[8] = (u8)(ack >> 24); tcp[9] = (u8)(ack >> 16);
     tcp[10] = (u8)(ack >> 8); tcp[11] = (u8)ack;
-    tcp[12] = 0x50; tcp[13] = flags;
-    tcp[14] = 0x20; tcp[15] = 0x00;
+    tcp[12] = 0x50; tcp[13] = flags; tcp[14] = 0x20;
     if (len) memcpy(tcp + 20, payload, len);
-
-    // TCP checksum over pseudo-header + segment.
-    static u8 csum[1600];
-    memset(csum, 0, 12);
-    memcpy(csum, d.ip, 4);
-    memcpy(csum + 4, dstIp, 4);
-    csum[9] = 6;
-    csum[11] = (u8)(20 + len);
-    memcpy(csum + 12, tcp, 20 + len);
-    u16 tc = NetChecksum(csum, 12 + 20 + len);
-    tcp[16] = (u8)(tc >> 8); tcp[17] = (u8)tc;
+    u16 cs = tcp_checksum(d.ip, c->rip, tcp, 20 + len);
+    tcp[16] = (u8)(cs >> 8); tcp[17] = (u8)cs;
     return net_send_frame(frame, 14 + total);
+}
+
+static u32 tcp_seq(const u8* tcp, int field)
+{
+    const u8* p = tcp + (field == 0 ? 4 : 8);
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
+}
+
+// Poll for a segment belonging to this connection.  Frames with a bad TCP
+// checksum or a different 4-tuple are discarded instead of confusing the FSM.
+static bool tcp_poll(TcpConn* c, u8* frame, usize* cap, u32 ticks)
+{
+    if (!c || g_count < 1) return false;
+    u64 deadline = TimerTicks() + (ticks ? ticks : 1);
+    do {
+        usize len = *cap;
+        if (net_recv_frame(frame, &len)) {
+            *cap = len;
+            if (len < 54 || frame[12] != 0x08 || frame[13] != 0x00 ||
+                frame[23] != 6 || memcmp(frame + 26, c->rip, 4) != 0)
+                continue;
+            const u8* tcp = frame + 34;
+            u16 sp = (u16)((tcp[0] << 8) | tcp[1]);
+            u16 dp = (u16)((tcp[2] << 8) | tcp[3]);
+            if (sp != c->rport || dp != c->lport) {
+                continue;
+            }
+            u32 off = (u32)(tcp[12] >> 4) * 4;
+            if (34 + off > len) continue;
+            usize segLen = len - 34 - off;
+            u16 cs = tcp_checksum(c->rip, g_devs[0].ip, tcp, off + segLen);
+            if (cs != 0 && cs != 0xFFFF) {
+                continue;
+            }
+            return true;
+        }
+        for (int k = 0; k < 32; ++k) io_wait();
+    } while (TimerTicks() < deadline);
+    return false;
+}
+
+static void tcp_stash(TcpConn* c, const u8* data, usize len)
+{
+    if (!c || !data || !len) return;
+    usize free = sizeof(c->pending) - c->pendingLen;
+    if (free > len) free = len;
+    memcpy(c->pending + c->pendingLen, data, free);
+    c->pendingLen = (u16)(c->pendingLen + free);
+}
+
+bool NetTcpConnect(const u8* ip, u16 port, TcpConn* c)
+{
+    if (!c || !ip || !port || g_count < 1) return false;
+    memset(c, 0, sizeof(*c));
+    memcpy(c->rip, ip, 4);
+    c->lport = (u16)(0x4E51 + (u16)(TimerTicks() & 0x1FF));
+    c->rport = port;
+    c->sndNxt = 0x12345678u ^ (u32)(TimerTicks() << 8);
+    if (!arp_resolve(ip, c->rmac)) {
+        serial_printf("TCP: ARP failed for %u.%u.%u.%u\n", ip[0], ip[1], ip[2], ip[3]);
+        return false;
+    }
+
+    // SYN -> SYN+ACK -> ACK
+    if (!tcp_emit(c, 0x02, c->sndNxt, 0, nullptr, 0)) return false;
+    c->state = TCP_SYN_SENT;
+    u8 frame[2048];
+    for (u32 attempt = 0; attempt < 4 && c->state != TCP_ESTABLISHED; ++attempt) {
+        for (u32 i = 0; i < 120; ++i) {
+            usize cap = sizeof(frame);
+            if (!tcp_poll(c, frame, &cap, 1)) continue;
+            const u8* tcp = frame + 34;
+            if ((tcp[13] & 0x12) != 0x12) continue;      // SYN+ACK
+            c->rcvNxt = tcp_seq(tcp, 1) + 1;
+            c->sndNxt += 1;
+            tcp_emit(c, 0x10, c->sndNxt, c->rcvNxt, nullptr, 0);
+            c->sndUna = c->sndNxt;
+            c->state = TCP_ESTABLISHED;
+            return true;
+        }
+        if (c->state != TCP_ESTABLISHED)                  // retransmit SYN
+            tcp_emit(c, 0x02, c->sndNxt, 0, nullptr, 0);
+    }
+    return false;
+}
+
+usize NetTcpSend(TcpConn* c, const u8* data, usize len)
+{
+    if (!c || c->state != TCP_ESTABLISHED || !data || !len) return 0;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        tcp_emit(c, 0x18, c->sndNxt, c->rcvNxt, data, len);
+        u8 frame[2048];
+        for (u32 i = 0; i < 100; ++i) {
+            usize cap = sizeof(frame);
+            if (!tcp_poll(c, frame, &cap, 1)) continue;
+            const u8* tcp = frame + 34;
+            u32 off = (u32)(tcp[12] >> 4) * 4;
+            if (34 + off > cap) continue;
+            usize plen = cap - 34 - off;
+            if (plen) tcp_stash(c, tcp + off, plen);     // piggy-backed data
+            if (tcp[13] & 0x01) c->rcvNxt = tcp_seq(tcp, 1) + 1;
+            if (!(tcp[13] & 0x10)) continue;
+            u32 ack = tcp_seq(tcp, 1);
+            if ((i32)(ack - c->sndNxt) <= 0) continue;
+            c->sndUna = ack;
+            c->sndNxt = ack;
+            return len;
+        }
+    }
+    return 0;                                           // retransmit budget spent
+}
+
+usize NetTcpRecv(TcpConn* c, u8* out, usize cap, u32 ticks)
+{
+    if (!c || !out || !cap) return 0;
+    usize used = 0;
+    if (c->pendingLen) {
+        usize n = c->pendingLen < cap ? c->pendingLen : cap;
+        memcpy(out, c->pending, n);
+        c->pendingLen = (u16)(c->pendingLen - n);
+        if (c->pendingLen)
+            memmove(c->pending, c->pending + n, c->pendingLen);
+        return n;
+    }
+    u64 deadline = TimerTicks() + (ticks ? ticks : 1);
+    while (used < cap && TimerTicks() < deadline) {
+        u8 frame[2048];
+        usize len = sizeof(frame);
+        if (!tcp_poll(c, frame, &len, 1)) continue;
+        const u8* tcp = frame + 34;
+        u32 off = (u32)(tcp[12] >> 4) * 4;
+        if (34 + off > len) continue;
+        usize plen = len - 34 - off;
+        if (plen) {
+            usize n = plen < cap - used ? plen : cap - used;
+            memcpy(out + used, tcp + off, n);
+            used += n;
+            c->rcvNxt = tcp_seq(tcp, 0) + (u32)plen;
+            tcp_emit(c, 0x10, c->sndNxt, c->rcvNxt, nullptr, 0);
+        }
+        if (tcp[13] & 0x01) {                           // FIN from peer
+            c->rcvNxt = tcp_seq(tcp, 0) + (u32)plen + 1;
+            tcp_emit(c, 0x11, c->sndNxt, c->rcvNxt, nullptr, 0);
+            c->state = TCP_CLOSING;
+            break;
+        }
+    }
+    out[used] = 0;
+    return used;
+}
+
+void NetTcpClose(TcpConn* c)
+{
+    if (!c || c->state == TCP_CLOSED) return;
+    tcp_emit(c, 0x11, c->sndNxt, c->rcvNxt, nullptr, 0);
+    u8 frame[2048];
+    for (u32 i = 0; i < 80; ++i) {
+        usize cap = sizeof(frame);
+        if (!tcp_poll(c, frame, &cap, 1)) continue;
+        const u8* tcp = frame + 34;
+        if ((tcp[13] & 0x01) == 0) continue;
+        c->rcvNxt = tcp_seq(tcp, 0) + 1;
+        tcp_emit(c, 0x10, c->sndNxt, c->rcvNxt, nullptr, 0);
+        break;
+    }
+    c->state = TCP_CLOSED;
+}
+
+const char* NetTcpState(const TcpConn* c)
+{
+    if (!c) return "none";
+    switch (c->state) {
+    case TCP_SYN_SENT:    return "syn-sent";
+    case TCP_ESTABLISHED: return "established";
+    case TCP_CLOSING:     return "closing";
+    default:              return "closed";
+    }
 }
 
 bool NetHttpGet(const char* host, const char* path, char* out, usize cap)
@@ -436,62 +717,34 @@ bool NetHttpGet(const char* host, const char* path, char* out, usize cap)
         serial_printf("Net: HTTP DNS failed for %s\n", host);
         return false;
     }
-    const NetDevice& d = g_devs[0];
-    u8 gwIp[4] = { 10, 0, 2, 2 };
-    u8 gwMac[6];
-    if (!arp_resolve(gwIp, gwMac)) return false;
-
-    u32 seq = 0x12345678u;
-    if (!net_send_tcp(gwMac, ip, 0x02, seq, 0, nullptr, 0)) return false;
-    u8 frame[2048];
-    u32 peerSeq = 0;
-    bool handshaken = false;
-    for (u32 i = 0; i < 3000 && !handshaken; ++i) {
-        usize len = sizeof(frame);
-        if (!net_wait_frame(frame, &len, 1)) continue;
-        if (len < 54 || frame[12] != 0x08 || frame[13] != 0x00 || frame[23] != 6) continue;
-        if (memcmp(frame + 26, ip, 4) != 0) continue;
-        const u8* tcp = frame + 34;
-        if ((tcp[13] & 0x12) != 0x12) continue;    // SYN+ACK
-        peerSeq = ((u32)tcp[4] << 24) | ((u32)tcp[5] << 16) |
-                  ((u32)tcp[6] << 8) | tcp[7];
-        handshaken = true;
-    }
-    if (!handshaken) return false;
+    TcpConn conn;
+    if (!NetTcpConnect(ip, 80, &conn)) return false;
 
     char request[512];
     usize rn = 0;
-    auto append = [&](const char* s) {
-        while (*s && rn + 1 < sizeof(request)) request[rn++] = *s++;
+    auto append = [&](const char* str) {
+        while (*str && rn + 1 < sizeof(request)) request[rn++] = *str++;
     };
     append("GET ");
     append(path && *path ? path : "/");
-    append(" HTTP/1.0\r\nHost: ");
+    append(" HTTP/1.1\r\nHost: ");
     append(host);
     append("\r\nConnection: close\r\n\r\n");
-    seq += 1;
-    u32 ack = peerSeq + 1;
-    net_send_tcp(gwMac, ip, 0x18, seq, ack, (const u8*)request, rn);
+    if (!NetTcpSend(&conn, (const u8*)request, rn)) {
+        serial_printf("TCP: request send failed\n");
+        NetTcpClose(&conn);
+        return false;
+    }
 
     usize used = 0;
-    for (u32 i = 0; i < 6000 && used + 1 < cap; ++i) {
-        usize len = sizeof(frame);
-        if (!net_wait_frame(frame, &len, 1)) continue;
-        if (len < 54 || frame[12] != 0x08 || frame[13] != 0x00 || frame[23] != 6) continue;
-        if (memcmp(frame + 26, ip, 4) != 0) continue;
-        const u8* tcp = frame + 34;
-        u16 sport = (u16)((tcp[0] << 8) | tcp[1]);
-        if (sport != 80) continue;
-        u32 off = (u32)(tcp[12] >> 4) * 4;
-        if (34 + off > len) continue;
-        usize payload = len - 34 - off;
-        if (!payload) continue;
-        if (used + payload + 1 > cap) payload = cap - used - 1;
-        memcpy(out + used, tcp + off, payload);
-        used += payload;
+    for (u32 i = 0; i < 80 && used + 1 < cap; ++i) {
+        usize n = NetTcpRecv(&conn, (u8*)out + used, cap - used - 1, 4);
+        used += n;
         out[used] = 0;
-        if (tcp[13] & 0x01) break;                 // FIN
+        if (conn.state != TCP_ESTABLISHED) break;
+        if (!n && used) break;
     }
+    NetTcpClose(&conn);
     return used > 0;
 }
 
@@ -536,23 +789,53 @@ bool NetDnsResolve(const char* host, u8 ip[4])
         usize len = sizeof(frame);
         if (!net_wait_frame(frame, &len, 1)) continue;
         if (len < 42 || frame[12] != 0x08 || frame[13] != 0x00) continue;
-        if (frame[23] != 17) continue;
+        if (frame[23] != 17) continue;                  // UDP
         if (memcmp(frame + 26, dnsIp, 4) != 0) continue;
-        usize udp = 14 + ((frame[16] << 8) | frame[17]);
-        if (len < udp + 8 || udp + 8 > len) continue;
+        // The UDP header sits after the variable-length IPv4 header, not after
+        // the whole IP total length (which also counts the UDP payload).
+        usize ihl = (usize)(frame[14] & 0x0F) * 4;
+        usize udp = 14 + ihl;
+        if (len < udp + 8) continue;
+        usize dlen = len - udp - 8;
         const u8* p = frame + udp + 8;
-        if (p[0] != 0x4E || p[1] != 0x4F) continue;
+        if (dlen < 12 || p[0] != 0x4E || p[1] != 0x4F) continue;
         if (!(p[2] & 0x80) || (p[3] & 0x0F) != 0) continue;
+        u16 questions = (u16)((p[4] << 8) | p[5]);
         u16 answers = (u16)((p[6] << 8) | p[7]);
         if (!answers) continue;
+
+        // DNS names are label chains terminated by zero, except for 0xC0xx
+        // compression pointers, which take exactly two bytes.
         usize off = 12;
+        for (u16 q = 0; q < questions; ++q) {
+            while (off < dlen) {
+                u8 l = p[off];
+                if (l & 0xC0) { off += 2; break; }
+                ++off;
+                if (!l) break;
+                off += l;
+            }
+            if (off + 4 > dlen) break;
+            off += 4;                                   // QTYPE + QCLASS
+        }
         for (u16 a = 0; a < answers; ++a) {
-            while (off < len && p[off]) off += p[off] + 1;
-            off += 5;
-            if (off + 12 > len || p[off] != 0 || p[off + 1] != 1) break;
-            if ((p[off + 8] << 8 | p[off + 9]) != 4) break;
-            memcpy(ip, p + off + 10, 4);
-            return true;
+            while (off < dlen) {
+                u8 l = p[off];
+                if (l & 0xC0) { off += 2; break; }
+                ++off;
+                if (!l) break;
+                off += l;
+            }
+            if (off + 10 > dlen) break;
+            u16 type = (u16)((p[off] << 8) | p[off + 1]);
+            u16 cls = (u16)((p[off + 2] << 8) | p[off + 3]);
+            u16 rdlen = (u16)((p[off + 8] << 8) | p[off + 9]);
+            off += 10;
+            if (type == 1 && cls == 1 && rdlen == 4 && off + 4 <= dlen) {
+                memcpy(ip, p + off, 4);
+                return true;
+            }
+            off += rdlen;
         }
     }
     return false;

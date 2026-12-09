@@ -43,6 +43,31 @@ u64 PagingPhysLimit()
 // higher by OVMF.  We allocate PDPT/PD tables from the kernel heap (which is
 // identity mapped) and install 2 MiB pages covering the requested range.
 // ---------------------------------------------------------------------------
+void PagingSetPresent(u64 phys, u64 size, bool present)
+{
+    if (!size)
+        return;
+    u64 start = phys & ~((1ULL << 21) - 1);
+    u64 end = (phys + size + ((1ULL << 21) - 1)) & ~((1ULL << 21) - 1);
+    for (u64 addr = start; addr < end; addr += (1ULL << 21)) {
+        u32 pml4i = (u32)((addr >> 39) & 0x1FF);
+        u32 pdpti = (u32)((addr >> 30) & 0x1FF);
+        u32 pdi   = (u32)((addr >> 21) & 0x1FF);
+        if (pml4i != 0 || pdpti >= 8)
+            continue;
+        if (!(g_pml4[0] & PAGE_PRESENT) || !(g_pdpt[pdpti] & PAGE_PRESENT))
+            continue;
+        u64& pde = g_pd[pdpti][pdi];
+        if (!(pde & PAGE_LARGE))
+            continue;
+        if (present)
+            pde |= PAGE_PRESENT;
+        else
+            pde &= ~PAGE_PRESENT;
+    }
+    write_cr3(read_cr3());          // drop stale TLB entries
+}
+
 bool PagingMapIdentity(u64 phys, u64 size)
 {
     if (!size)

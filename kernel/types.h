@@ -58,6 +58,12 @@ extern "C" {
 
 
     void gdt_flush(void* descriptor);
+    u16  read_cs();
+    void read_gdtr(void* out10);
+    void read_idtr(void* out10);
+    void gdt_load(void* descriptor);
+    void load_cs(u16 selector);
+    void load_segments(u16 selector);
     void idt_load(void* descriptor);
     void ltr(u16 selector);
 
@@ -69,6 +75,8 @@ extern "C" {
     // Switch to a fresh stack and enter fn(); never returns to the caller.
     void stack_call(u64 newTop, void (*fn)());
     void cpu_halt();
+    // Single HLT that returns when an interrupt arrives (does not mask IF).
+    void cpu_hlt();
     void cpu_cli();
     void cpu_sti();
 
