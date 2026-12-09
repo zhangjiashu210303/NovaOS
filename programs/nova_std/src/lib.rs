@@ -32,11 +32,13 @@ pub mod process;
 pub mod thread;
 pub mod sync;
 pub mod net;
+pub mod ffi;
+pub mod error;
 
 // --- core / alloc re-exports: the "pure" half of the standard library ------
 // These need no OS support and are the exact upstream implementations.
 pub use core::{
-    array, ascii, borrow, cell, char, clone, cmp, convert, default, fmt, hash,
+    array, ascii, cell, char, clone, cmp, convert, default, fmt, hash,
     iter, marker, mem, num, ops, option, result, slice, str,
 };
 pub use core::primitive;
@@ -45,6 +47,12 @@ pub use alloc::collections;
 pub use alloc::rc;
 pub use alloc::string;
 pub use alloc::vec;
+
+/// `std::borrow` = core::borrow (Borrow/BorrowMut) + alloc::borrow (Cow/ToOwned).
+pub mod borrow {
+    pub use core::borrow::{Borrow, BorrowMut};
+    pub use alloc::borrow::{Cow, ToOwned};
+}
 
 // Frequently used root types, matching `std` prelude expectations.
 pub use alloc::borrow::{Cow, ToOwned};
