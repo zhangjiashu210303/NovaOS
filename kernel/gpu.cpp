@@ -702,6 +702,68 @@ int GpuTextWidth(const char* text, int scale)
     return w > maxw ? w : maxw;
 }
 
+int GpuUtf8TextWidth(const char* text, int scale)
+{
+    return GpuTextWidth(text, scale);
+}
+
+// Decode one UTF-16 codepoint, advancing `i`.  Returns 0xFFFF for a lone
+// surrogate so the caller can render a replacement glyph safely.
+static u32 utf16_decode(const u16* s, int len, int* i)
+{
+    u32 u = s[(*i)++];
+    if (u >= 0xD800 && u <= 0xDBFF && *i < len) {
+        u32 lo = s[*i];
+        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+            (*i)++;
+            return 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+        }
+        return 0xFFFF;
+    }
+    if (u >= 0xDC00 && u <= 0xDFFF) return 0xFFFF;
+    return u;
+}
+
+int GpuDrawCjkText(const u16* s, int len, int x, int y, u32 color, int scale)
+{
+    if (!s || len <= 0) return 0;
+    if (scale < 1) scale = 1;
+    if (scale > 8) scale = 8;
+    const int cw = (g_smallFont ? 8 : 16) * scale;
+    const int cjkW = (g_smallFont ? 16 : 32) * scale;
+    int cx = x, i = 0;
+    while (i < len) {
+        u32 cp = utf16_decode(s, len, &i);
+        if (cp == '\n') { cx = x; y += (g_smallFont ? 16 : 32) * scale; continue; }
+        if (cp == '\r') continue;
+        if (cp == '\t') { cx += 4 * cw; continue; }
+        if (cp >= 0x80) {
+            draw_cjk(cp, cx, y, color, scale);
+            cx += cjkW;
+        } else {
+            GpuDrawChar((char)cp, cx, y, color, scale);
+            cx += cw;
+        }
+    }
+    return i;
+}
+
+int GpuCjkTextWidth(const u16* s, int len, int scale)
+{
+    if (!s || len <= 0) return 0;
+    if (scale < 1) scale = 1;
+    if (scale > 8) scale = 8;
+    const int cw = (g_smallFont ? 8 : 16) * scale;
+    const int cjkW = (g_smallFont ? 16 : 32) * scale;
+    int w = 0, i = 0;
+    while (i < len) {
+        u32 cp = utf16_decode(s, len, &i);
+        if (cp == '\n' || cp == '\r') continue;
+        w += cp >= 0x80 ? cjkW : cw;
+    }
+    return w;
+}
+
 int GpuTextHeight(int scale)
 {
     if (scale < 1) scale = 1;

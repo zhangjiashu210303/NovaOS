@@ -62,7 +62,7 @@ impl Tag {
             b"ol" => Tag::Ol,
             b"li" => Tag::Li,
             b"a" => Tag::A,
-            b"span" | b"em" | b"strong" | b"small" => Tag::Span,
+            b"span" | b"small" => Tag::Span,
             b"b" | b"strong" => Tag::B,
             b"i" | b"em" => Tag::I,
             b"code" | b"kbd" | b"samp" => Tag::Code,
@@ -298,7 +298,8 @@ impl DisplayList {
         self.nbg += 1;
     }
 
-    pub fn glyphs(&mut self, off: usize, len: usize, x: i32, y: i32, c: u32, scale: i32) {        if self.nfg < MAX_CMDS {
+    pub fn glyphs(&mut self, off: usize, len: usize, x: i32, y: i32, c: u32, scale: i32) {
+        if self.nfg < MAX_CMDS {
             self.fg[self.nfg] = Cmd {
                 kind: 1,
                 x,
@@ -312,6 +313,47 @@ impl DisplayList {
             };
             self.nfg += 1;
         }
+    }
+
+    /// A rounded background rectangle; `off` carries the corner radius.
+    pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32, r: i32) {
+        if self.nbg < MAX_CMDS {
+            self.bg[self.nbg] = Cmd {
+                kind: 2,
+                x,
+                y,
+                w,
+                h,
+                color: c,
+                off: r as u32,
+                ..Cmd::EMPTY
+            };
+            self.nbg += 1;
+        }
+    }
+
+    /// Same as `insert_rect` but rounded, for boxes whose height is known late.
+    pub fn insert_round_rect(&mut self, at: usize, x: i32, y: i32, w: i32, h: i32, c: u32, r: i32) {
+        if self.nbg >= MAX_CMDS || w <= 0 || h <= 0 {
+            return;
+        }
+        let at = at.min(self.nbg);
+        let mut i = self.nbg;
+        while i > at {
+            self.bg[i] = self.bg[i - 1];
+            i -= 1;
+        }
+        self.bg[at] = Cmd {
+            kind: 2,
+            x,
+            y,
+            w,
+            h,
+            color: c,
+            off: r as u32,
+            ..Cmd::EMPTY
+        };
+        self.nbg += 1;
     }
 }
 
@@ -363,6 +405,29 @@ fn parse_int(s: &[u8]) -> i32 {
         i += 1;
     }
     v
+}
+
+/// Byte length of the UTF-8 codepoint starting at `s[0]`.
+#[inline(always)]
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first & 0xE0 == 0xC0 {
+        2
+    } else if first & 0xF0 == 0xE0 {
+        3
+    } else if first & 0xF8 == 0xF0 {
+        4
+    } else {
+        1
+    }
+}
+
+/// True when this byte begins a full-width (CJK) codepoint.  Full-width glyphs
+/// may wrap between characters because Chinese has no word separators.
+#[inline(always)]
+fn is_cjk(first: u8) -> bool {
+    first >= 0xE0 // all 3- and 4-byte sequences are CJK/emoji in our font
 }
 
 pub fn css_color(v: &[u8], fallback: u32) -> u32 {
@@ -1249,6 +1314,7 @@ impl<'a> Layout<'a> {
         }
 
         let line_h = self.inline_height(st);
+        let space_w = api::utf8_text_width(b" ", 1);
         let mut cx = x;
         let mut cy = y + 2;
         let mut line_start = true;
@@ -1264,35 +1330,56 @@ impl<'a> Layout<'a> {
             let text = &self.doc.scratch[run.off as usize..(run.off + run.len) as usize];
             let mut i = 0;
             while i < text.len() {
-                // one word
-                let ws = i;
-                while i < text.len() && text[i] != b' ' {
-                    i += 1;
-                }
-                let word = &text[ws..i];
-                let space_after = i < text.len();
-                if space_after {
-                    i += 1;
-                }
-                if word.is_empty() {
-                    // leading whitespace: skip at line start, else add a space
+                // Whitespace is handled one byte at a time so CJK and Latin can
+                // sit in the same run without one dictating the other's wrap.
+                if text[i] == b' ' || text[i] == b'\t' || text[i] == b'\n' {
                     if !line_start {
-                        cx += api::text_width(b" ", run.scale);
+                        cx += space_w;
                     }
+                    i += 1;
                     continue;
                 }
-                let ww = api::text_width(word, run.scale);
-                if cx + ww > x + w && !line_start {
+
+                let clen = utf8_len(text[i]);
+                let end = (i + clen).min(text.len());
+                let ch = &text[i..end];
+                let wide = is_cjk(text[i]);
+                let cw = api::utf8_text_width(ch, run.scale);
+
+                // Latin text is grouped into a word for word-wrap; CJK wraps
+                // per glyph.  For a Latin word, measure the whole run first.
+                if !wide {
+                    let mut we = i;
+                    while we < text.len() && text[we] != b' ' && text[we] != b'\t'
+                        && !is_cjk(text[we])
+                    {
+                        we += utf8_len(text[we]);
+                    }
+                    let word = &text[i..we.min(text.len())];
+                    let ww = api::utf8_text_width(word, run.scale);
+                    if cx + ww > x + w && !line_start {
+                        cy += line_h;
+                        cx = x;
+                        line_start = true;
+                    }
+                    let off = (word.as_ptr() as usize) - (self.doc.scratch.as_ptr() as usize);
+                    self.list.glyphs(off, word.len(), cx, cy, run.color, run.scale);
+                    cx += ww;
+                    i = we.min(text.len());
+                    line_start = false;
+                    continue;
+                }
+
+                // CJK glyph: wrap per character.
+                if cx + cw > x + w && !line_start {
                     cy += line_h;
                     cx = x;
                     line_start = true;
                 }
-                let off = (word.as_ptr() as usize) - (self.doc.scratch.as_ptr() as usize);
-                self.list.glyphs(off, word.len(), cx, cy, run.color, run.scale);
-                cx += ww;
-                if space_after {
-                    cx += api::text_width(b" ", run.scale);
-                }
+                let off = (ch.as_ptr() as usize) - (self.doc.scratch.as_ptr() as usize);
+                self.list.glyphs(off, ch.len(), cx, cy, run.color, run.scale);
+                cx += cw;
+                i = end;
                 line_start = false;
             }
         }
@@ -1382,7 +1469,13 @@ impl<'a> Layout<'a> {
 
         let h = (cy - y).max(st.pad * 2);
         if st.bg != 0 {
-            self.list.insert_rect(bg_at, bx, y + st.mt, bw, h, st.bg);
+            // Padded boxes (pre/td/th/cards) get soft rounded corners via the
+            // v3 primitive; flat inline backgrounds stay cheap rectangles.
+            if st.pad >= 4 {
+                self.list.insert_round_rect(bg_at, bx, y + st.mt, bw, h, st.bg, 5);
+            } else {
+                self.list.insert_rect(bg_at, bx, y + st.mt, bw, h, st.bg);
+            }
         }
         // A left accent bar reads as a border without needing a full box model.
         if st.border != 0 {
@@ -1415,7 +1508,13 @@ impl Painter {
             }
             let yy = y.max(vy);
             let hh = (y + c.h).min(vy + vh) - yy;
-            api::fill(c.x + vx, yy, c.w, hh, c.color);
+            if c.kind == 2 {
+                // Rounded card background — clipping the rounded corners at
+                // the viewport edge is fine because the kernel clips to frame.
+                api::round_rect(c.x + vx, yy, c.w, hh, c.off as i32, c.color);
+            } else {
+                api::fill(c.x + vx, yy, c.w, hh, c.color);
+            }
         }
         for i in 0..list.nfg {
             let c = list.fg[i];
@@ -1427,7 +1526,14 @@ impl Painter {
                 continue;
             }
             let s = &doc.scratch[c.off as usize..(c.off + c.len) as usize];
-            api::text(s, c.x + vx, y, c.color, c.scale);
+            if c.scale >= 2 {
+                // A subtle drop shadow gives headings real depth on the
+                // framebuffer without any per-pixel work in the program.
+                let shadow = api::rgb(0, 0, 0);
+                api::text_shadow(s, c.x + vx, y, c.color, shadow, c.scale);
+            } else {
+                api::text(s, c.x + vx, y, c.color, c.scale);
+            }
         }
     }
 }

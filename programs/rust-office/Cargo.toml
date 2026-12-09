@@ -1,0 +1,23 @@
+[package]
+name = "nova-wordcraft"
+version = "0.1.0"
+edition = "2021"
+description = "NovaOS native NVP word processor: WordCraft-compatible OOXML/docx core"
+
+[[bin]]
+name = "nova-wordcraft"
+path = "src/main.rs"
+
+[dependencies]
+# Pure-Rust deflate decoder (no_std + alloc).  This is the same class of
+# decoder WordCraft's `craft-zip` uses to read the `word/document.xml` part out
+# of a .docx package.  With it we can open a real ECMA-376 WordprocessingML
+# file produced by WordCraft / Word / WPS, not a hand-rolled surrogate.
+miniz_oxide = { version = "0.7", default-features = false, features = ["with-alloc"] }
+
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 1
+panic = "abort"
+debug = false

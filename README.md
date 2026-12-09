@@ -73,6 +73,15 @@ passes, `pre` is merged into `main` and the artifacts are regenerated on
   paint, written in `no_std` Rust for `x86_64-unknown-none` and shipped as a
   280 KB `.NVP` image.  `tools/build_rust_nvp.sh` + `tools/mknvp_elf.py`
   produce it.
+- **WordCraft-compatible word processor** (`programs/rust-office`,
+  `WCRAFT.NVP`): a native NVP program built from the *real* core of
+  [storytold/wordcraft](https://github.com/storytold/wordcraft) (ECMA-376 /
+  WordprocessingML).  It opens genuine `.docx` files — ZIP central directory,
+  deflate via `miniz_oxide`, `word/document.xml` → paragraphs/runs with bold,
+  italic, underline, size, colour, headings, lists and CJK — and renders a
+  Word/WPS-style ribbon UI (tabs, groups, ruler, page view, status bar).
+  Live keyboard editing, tab switching and word/char counts work.  No PE, no
+  Windows layer: `run \NOVAOS\WCRAFT.NVP` opens `\NOVAOS\TEST.DOCX`.
 - **Fault containment**: each program runs on a private 4 MiB stack above a
   2 MiB guard hole, with the first 2 MiB of address space unmapped, and `#PF`
   / `#DF` run on an IST2 fault stack.  Null writes, divide-by-zero, `ud2`,

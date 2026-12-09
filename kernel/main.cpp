@@ -193,7 +193,9 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".TXT") || name_ends_with(name, ".APP") ||
            name_ends_with(name, ".DLL") || name_ends_with(name, ".PY") ||
            name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
-           name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP");
+           name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP") ||
+           name_ends_with(name, ".DOCX") || name_ends_with(name, ".DOC") ||
+           name_ends_with(name, ".ODT") || name_ends_with(name, ".RTF");
 }
 
 static void u16_to_ascii(const CHAR16* src, char* dst, usize cap)

@@ -28,16 +28,41 @@ pub struct NvpApi {
     pub sleep: Option<unsafe extern "win64" fn(u32)>,
     pub http_get: Option<unsafe extern "win64" fn(*const u8, *const u8, *mut u8, u64) -> i32>,
     pub read_file: Option<unsafe extern "win64" fn(*const u8, *mut u8, u64) -> i32>,
+    // ABI v3
+    pub pixel: Option<unsafe extern "win64" fn(i32, i32, u32)>,
+    pub line: Option<unsafe extern "win64" fn(i32, i32, i32, i32, u32)>,
+    pub line_width: Option<unsafe extern "win64" fn(i32, i32, i32, i32, u32, i32)>,
+    pub draw_rect: Option<unsafe extern "win64" fn(i32, i32, i32, i32, u32, i32)>,
+    pub round_rect: Option<unsafe extern "win64" fn(i32, i32, i32, i32, i32, u32)>,
+    pub round_rect_outline: Option<unsafe extern "win64" fn(i32, i32, i32, i32, i32, u32, i32)>,
+    pub round_rect_alpha: Option<unsafe extern "win64" fn(i32, i32, i32, i32, i32, u32, u8)>,
+    pub gradient_v: Option<unsafe extern "win64" fn(i32, i32, i32, i32, u32, u32)>,
+    pub fill_alpha: Option<unsafe extern "win64" fn(i32, i32, i32, i32, u32, u8)>,
+    pub text_shadow: Option<unsafe extern "win64" fn(*const u8, i32, i32, u32, u32, i32)>,
+    pub cjk_text: Option<unsafe extern "win64" fn(*const u16, i32, i32, i32, u32, i32) -> i32>,
+    pub cjk_text_width: Option<unsafe extern "win64" fn(*const u16, i32, i32) -> i32>,
+    pub draw_icon: Option<unsafe extern "win64" fn(i32, i32, i32, *const u32, i32, i32)>,
+    pub set_clip: Option<unsafe extern "win64" fn(i32, i32, i32, i32)>,
+    pub reset_clip: Option<unsafe extern "win64" fn()>,
+    pub blur_rect: Option<unsafe extern "win64" fn(i32, i32, i32, i32, i32)>,
+    pub present_rect: Option<unsafe extern "win64" fn(i32, i32, i32, i32)>,
+    pub set_small_font: Option<unsafe extern "win64" fn(bool)>,
+    pub utf8_text_width: Option<unsafe extern "win64" fn(*const u8, i32) -> i32>,
 }
 
 // The layout is the ABI.  If any of these fail to compile, the kernel table and
 // the Rust declaration have drifted apart and every call would jump into data.
-const _: () = assert!(core::mem::size_of::<NvpApi>() == 160);
+const _: () = assert!(core::mem::size_of::<NvpApi>() == 312);
 const _: () = assert!(core::mem::offset_of!(NvpApi, print) == 0x08);
 const _: () = assert!(core::mem::offset_of!(NvpApi, fill) == 0x50);
 const _: () = assert!(core::mem::offset_of!(NvpApi, text) == 0x58);
 const _: () = assert!(core::mem::offset_of!(NvpApi, http_get) == 0x90);
 const _: () = assert!(core::mem::offset_of!(NvpApi, read_file) == 0x98);
+const _: () = assert!(core::mem::offset_of!(NvpApi, pixel) == 0xa0);
+const _: () = assert!(core::mem::offset_of!(NvpApi, gradient_v) == 0xd8);
+const _: () = assert!(core::mem::offset_of!(NvpApi, cjk_text) == 0xf0);
+const _: () = assert!(core::mem::offset_of!(NvpApi, set_clip) == 0x108);
+const _: () = assert!(core::mem::offset_of!(NvpApi, utf8_text_width) == 0x130);
 
 pub static mut API: *const NvpApi = core::ptr::null();
 
@@ -182,6 +207,124 @@ pub fn http_get(host: &[u8], path: &[u8], out: &mut [u8]) -> i32 {
         },
         None => -1,
     }
+}
+
+// --- ABI v3 drawing primitives ---------------------------------------------
+
+#[inline(always)]
+pub fn pixel(x: i32, y: i32, c: u32) {
+    if let Some(f) = api().pixel { unsafe { f(x, y, c) } }
+}
+
+#[inline(always)]
+pub fn line(x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
+    if let Some(f) = api().line { unsafe { f(x0, y0, x1, y1, c) } }
+}
+
+#[inline(always)]
+pub fn line_width(x0: i32, y0: i32, x1: i32, y1: i32, c: u32, w: i32) {
+    if let Some(f) = api().line_width { unsafe { f(x0, y0, x1, y1, c, w) } }
+}
+
+#[inline(always)]
+pub fn draw_rect(x: i32, y: i32, w: i32, h: i32, c: u32, t: i32) {
+    if let Some(f) = api().draw_rect { unsafe { f(x, y, w, h, c, t) } }
+}
+
+#[inline(always)]
+pub fn round_rect(x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
+    if let Some(f) = api().round_rect { unsafe { f(x, y, w, h, r, c) } }
+}
+
+#[inline(always)]
+pub fn round_rect_outline(x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, t: i32) {
+    if let Some(f) = api().round_rect_outline { unsafe { f(x, y, w, h, r, c, t) } }
+}
+
+#[inline(always)]
+pub fn round_rect_alpha(x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, a: u8) {
+    if let Some(f) = api().round_rect_alpha { unsafe { f(x, y, w, h, r, c, a) } }
+}
+
+#[inline(always)]
+pub fn gradient_v(x: i32, y: i32, w: i32, h: i32, top: u32, bottom: u32) {
+    if let Some(f) = api().gradient_v { unsafe { f(x, y, w, h, top, bottom) } }
+}
+
+#[inline(always)]
+pub fn fill_alpha(x: i32, y: i32, w: i32, h: i32, c: u32, a: u8) {
+    if let Some(f) = api().fill_alpha { unsafe { f(x, y, w, h, c, a) } }
+}
+
+/// Draw NUL-terminated UTF-8 text with a one-pixel drop shadow.
+#[inline(always)]
+pub fn text_shadow(s: &[u8], x: i32, y: i32, fg: u32, shadow: u32, scale: i32) {
+    if s.is_empty() { return; }
+    let mut buf = [0u8; 192];
+    cstr(&mut buf, s);
+    if let Some(f) = api().text_shadow {
+        unsafe { f(buf.as_ptr(), x, y, fg, shadow, scale) }
+    }
+}
+
+/// Draw UTF-16 text (host-order code units).  Returns code units consumed.
+#[inline(always)]
+pub fn cjk_text(s: &[u16], x: i32, y: i32, fg: u32, scale: i32) -> i32 {
+    if s.is_empty() { return 0; }
+    match api().cjk_text {
+        Some(f) => unsafe { f(s.as_ptr(), s.len() as i32, x, y, fg, scale) },
+        None => 0,
+    }
+}
+
+#[inline(always)]
+pub fn cjk_text_width(s: &[u16], scale: i32) -> i32 {
+    if s.is_empty() { return 0; }
+    match api().cjk_text_width {
+        Some(f) => unsafe { f(s.as_ptr(), s.len() as i32, scale) },
+        None => 0,
+    }
+}
+
+/// Accurate UTF-8 text width (counts CJK as full width).  Falls back to the
+/// v2 text_width when running against an older kernel.
+#[inline(always)]
+pub fn utf8_text_width(s: &[u8], scale: i32) -> i32 {
+    if s.is_empty() { return 0; }
+    let mut buf = [0u8; 192];
+    cstr(&mut buf, s);
+    if let Some(f) = api().utf8_text_width {
+        unsafe { f(buf.as_ptr(), scale) }
+    } else if let Some(f) = api().text_width {
+        unsafe { f(buf.as_ptr(), scale) }
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
+pub fn set_clip(x: i32, y: i32, w: i32, h: i32) {
+    if let Some(f) = api().set_clip { unsafe { f(x, y, w, h) } }
+}
+
+#[inline(always)]
+pub fn reset_clip() {
+    if let Some(f) = api().reset_clip { unsafe { f() } }
+}
+
+#[inline(always)]
+pub fn blur_rect(x: i32, y: i32, w: i32, h: i32, r: i32) {
+    if let Some(f) = api().blur_rect { unsafe { f(x, y, w, h, r) } }
+}
+
+#[inline(always)]
+pub fn present_rect(x: i32, y: i32, w: i32, h: i32) {
+    if let Some(f) = api().present_rect { unsafe { f(x, y, w, h) } }
+}
+
+#[inline(always)]
+pub fn set_small_font(on: bool) {
+    if let Some(f) = api().set_small_font { unsafe { f(on) } }
 }
 
 /// Raw COM1 write used for bring-up diagnostics; costs nothing and needs no

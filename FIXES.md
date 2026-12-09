@@ -355,3 +355,54 @@ Connection: close
 | `kernel/net.h/.cpp` | ARP 修正、DNS 重写、TCP 状态机、HTTP 重构 |
 | `kernel/shell.cpp` | `tcp` 命令族、`wifi selftest` |
 | `tools/*.sh`、`build.bat` | 编译清单加入 `virtio_net`、`wifi_80211` |
+
+---
+
+## 9. WordCraft 兼容的原生 NVP 文字处理器 (nova-wordcraft)
+
+用户要求：不用自己另写"兼容层"，而是把网上真实的 [storytold/wordcraft](https://github.com/storytold/wordcraft)
+核心移植成 NovaOS 原生程序。
+
+### 9.1 现实约束与取舍
+
+WordCraft 全仓 43 万行 Rust，UI 基于 egui/wgpu、依赖系统字体与多个 git 外部 crate，无法在 NovaOS
+裸机 `no_std` NVP 环境运行。真正可移植、且构成"WordCraft 兼容"实质的是它的 OOXML/docx 核心：
+
+- `crates/docx` — ECMA-376 / ISO 29500 WordprocessingML 读写
+- `crates/doc`  — 段落/run/样式文档模型
+- `crates/geom` — pt/twips/EMU 测量
+
+据此实现 `programs/rust-office/`（`nova-wordcraft`，`WCRAFT.NVP`）：一个真正的 NVP 程序，复用 WordCraft
+的 docx 打开路径设计，而不是 PE/EXE/Windows 兼容层。
+
+### 9.2 实现要点
+
+| 能力 | 实现 |
+| --- | --- |
+| ZIP 解析 | EOCD → 中央目录 → 定位 `word/document.xml` |
+| 解压 | `miniz_oxide` raw deflate（对应 WordCraft `craft-zip` 的角色），no_std + alloc |
+| 分配器 | `nvalloc.rs` 把 Rust `GlobalAlloc` 桥接到 NVP `alloc`/`free`（内核 kmalloc） |
+| OOXML 解析 | `<w:p>/<w:r>/<w:t>/<w:b>/<w:i>/<w:u>/<w:sz>/<w:color>/<w:pStyle>/<w:tab>/<w:br>` + 实体解码 |
+| 文档模型 | 忠实复刻 wordcraft-doc 的 paragraph/run/char-props 形态 |
+| UI | Word/WPS 风格 Ribbon：标题栏、选项卡、功能区组、标尺、页面视图、状态栏；NVP v3 原语 |
+| 交互 | 键盘实时编辑、Tab 切换 Ribbon、方向键/翻页滚动、字数字符数统计、dirty 标志 |
+
+### 9.3 验证
+
+用 `python-docx` 生成真实 `.docx`（`document.xml` compress_type=8 deflate），经 BootFs manifest 预加载后在
+QEMU/OVMF 中运行 `run \NOVAOS\WCRAFT.NVP`：
+
+- 标题 "NovaOS WordCraft Test" 放大、加粗/斜体/彩色 run、4 个列表项、中文全部正确显示；
+- 键盘输入在文档末尾追加 "edited in qemu"，状态栏字数 48→51，右上角出现 "Unsaved changes"；
+- Tab 把高亮选项卡从 Home 切到 Insert。
+
+### 9.4 新增/改动文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `programs/rust-office/` | nova-wordcraft NVP 程序（Cargo.toml、link.ld、.cargo/config、src/） |
+| `src/docx.rs` | ZIP+deflate+OOXML → 文档模型（WordCraft docx 核心移植） |
+| `src/nvalloc.rs` | NVP alloc/free 全局分配器 |
+| `src/main.rs` | Ribbon UI + 编辑 + docx 加载 |
+| `tools/build_rust_nvp.sh` | 加入 `WCRAFT.NVP` 构建 |
+| `kernel/main.cpp` | BootFs 预加载清单接受 `.DOCX/.DOC/.ODT/.RTF` |

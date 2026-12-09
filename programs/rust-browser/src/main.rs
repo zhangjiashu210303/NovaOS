@@ -51,6 +51,7 @@ td { color: #cdd6e2; } th { color: #ffffff; }
 </style></head><body>
 <h1>NovaOS Native Browser</h1>
 <p class='lead'>A rendering engine written in Rust, shipped as an NVP image.</p>
+<p class='note'>\xe4\xb8\xad\xe6\x96\x87\xe6\xb8\xb2\xe6\x9f\x93\xe6\xb5\x8b\xe8\xaf\x95\xef\xbc\x9a\xe8\xbf\x99\xe6\x98\xaf\xe4\xb8\x80\xe4\xb8\xaa\xe5\xae\x8c\xe5\x85\xa8\xe7\x94\xb1\x20Rust\x20\xe7\xbc\x96\xe5\x86\x99\xe7\x9a\x84\xe6\xb5\x8f\xe8\xa7\x88\xe5\x99\xa8\xe5\x86\x85\xe6\xa0\xb8\xef\xbc\x8c\xe8\x83\xbd\xe5\xa4\x9f\xe6\x98\xbe\xe7\xa4\xba\xe5\x85\xa8\xe8\xa7\x92\xe6\xb1\x89\xe5\xad\x97\xe5\xb9\xb6\xe9\x80\x90\xe5\xad\x97\xe6\x8d\xa2\xe8\xa1\x8c\xef\xbc\x8c\xe6\x97\xa0\xe9\x9c\x80\xe4\xbb\xbb\xe4\xbd\x95\xe7\xb3\xbb\xe7\xbb\x9f\xe5\xad\x97\xe4\xbd\x93\xe5\xba\x93\xe3\x80\x82</p>
 <p>This window is produced by <b>no Win32 call</b> and <b>no PE loader</b>. The
 binary starts with the bytes <code>4E 56 4F 53</code> (&quot;NVOS&quot;), not
 <code>MZ</code>, and it is loaded, relocated by construction, and executed by
@@ -80,18 +81,22 @@ delegated to a system library, because NovaOS does not have one.</p>
 <p class='note'>Press Up/Down, PgUp/PgDn, Home/End to scroll. Q or Esc exits.</p>
 <hr>
 <h2>The NVP call table</h2>
-<p>Nineteen entries, 160 bytes, passed in <code>RCX</code> on the first
-instruction the program executes. There is no import directory to walk and no
-symbol resolver: a program reaches the kernel by offset, and anything the table
-does not expose is simply not available to it.</p>
+<p>Thirty-eight entries, 312 bytes, passed in <code>RCX</code> on the first
+instruction the program executes. ABI v3 keeps every v2 offset and appends
+real drawing primitives: rounded cards, gradients, alpha fills, drop shadows
+and full-width CJK text. There is no import directory to walk and no symbol
+resolver: a program reaches the kernel by offset and nothing more.</p>
 <table>
 <tr><th>Offset</th><th>Entry</th><th>Purpose</th></tr>
 <tr><td>0x08</td><td>print</td><td>console line</td></tr>
 <tr><td>0x50</td><td>fill</td><td>solid rectangle</td></tr>
-<tr><td>0x58</td><td>text</td><td>glyph run, scale 1-4</td></tr>
+<tr><td>0x58</td><td>text</td><td>UTF-8 glyph run</td></tr>
 <tr><td>0x78</td><td>present</td><td>flush the surface</td></tr>
-<tr><td>0x90</td><td>http_get</td><td>fetch over TCP</td></tr>
 <tr><td>0x98</td><td>read_file</td><td>read from BootFs</td></tr>
+<tr><td>0xc0</td><td>round_rect</td><td>rounded card</td></tr>
+<tr><td>0xd8</td><td>gradient_v</td><td>vertical gradient</td></tr>
+<tr><td>0xe8</td><td>text_shadow</td><td>shadowed heading</td></tr>
+<tr><td>0xf0</td><td>cjk_text</td><td>full-width CJK text</td></tr>
 </table>
 <h2>Faults stay local</h2>
 <p>A program runs under a recovery point captured before its entry point is
@@ -130,39 +135,39 @@ fn load_document() -> (&'static [u8], usize, bool) {
 
 fn draw_chrome(url: &[u8], title: &[u8], external: bool, w: i32) {
     let bg = api::rgb(14, 17, 23);
-    let bar = api::rgb(22, 28, 38);
+    let bar_top = api::rgb(28, 35, 47);
+    let bar_bot = api::rgb(20, 25, 34);
     let line = api::rgb(38, 48, 62);
     let fg = api::rgb(230, 236, 244);
     let dim = api::rgb(139, 152, 169);
 
-    api::fill(0, 0, w, CHROME_H, bar);
+    // v3: a vertical gradient gives the toolbar a lit top edge.
+    api::gradient_v(0, 0, w, CHROME_H - 1, bar_top, bar_bot);
     api::fill(0, CHROME_H - 1, w, 1, line);
 
-    // window dots
+    // window dots — round buttons via the v3 filled-circle-equivalent round rect
     for i in 0..3 {
         let c = match i {
             0 => api::rgb(240, 96, 92),
             1 => api::rgb(245, 190, 80),
             _ => api::rgb(96, 200, 120),
         };
-        api::fill(18 + i * 18, 16, 10, 10, c);
+        api::round_rect(18 + i * 20, 16, 12, 12, 6, c);
     }
 
-    api::text(title, 84, 12, fg, 1);
+    // v3: shadowed title reads as the active window's label.
+    api::text_shadow(title, 88, 12, fg, api::rgb(0, 0, 0), 1);
     let tag: &[u8] = if external { b"local file" } else { b"built-in" };
     api::text(tag, w - 92, 12, dim, 1);
 
-    // address bar
+    // address bar — rounded, slightly transparent panel
     let ax = 16;
     let ay = 40;
     let aw = w - 32;
-    api::fill(ax, ay, aw, 26, bg);
-    api::fill(ax, ay, aw, 1, line);
-    api::fill(ax, ay + 25, aw, 1, line);
-    api::fill(ax, ay, 1, 26, line);
-    api::fill(ax + aw - 1, ay, 1, 26, line);
+    api::round_rect(ax, ay, aw, 26, 7, bg);
+    api::round_rect_outline(ax, ay, aw, 26, 7, line, 1);
     api::text(b"nvp://", ax + 10, ay + 5, api::rgb(110, 180, 255), 1);
-    let prefix = 48;
+    let prefix = api::utf8_text_width(b"nvp://", 1) + 8;
     api::text(url, ax + 10 + prefix, ay + 5, fg, 1);
 }
 
@@ -198,7 +203,7 @@ fn draw_status(scroll: i32, max_scroll: i32, w: i32, h: i32) {
     if max_scroll > 0 {
         let th = (track_h * track_h / (track_h + max_scroll)).max(28);
         let ty = track_y + (track_h - th) * scroll / max_scroll;
-        api::fill(track_x, ty, 8, th, api::rgb(70, 92, 118));
+        api::round_rect(track_x, ty, 8, th, 4, api::rgb(70, 92, 118));
     }
 }
 
