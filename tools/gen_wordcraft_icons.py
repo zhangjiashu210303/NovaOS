@@ -38,9 +38,10 @@ S = 16  # raster side
 
 def raster(path, accent):
     svg = open(path, "rb").read()
-    # wordcraft icons use fill="currentColor" / stroke="currentColor": make them white.
+    # wordcraft icons use fill="currentColor" / stroke="currentColor":
+    # resolve to the light-theme icon colour (quantize enforces it anyway).
     txt = svg.decode("utf-8", "replace")
-    txt = txt.replace("currentColor", "#FFFFFF")
+    txt = txt.replace("currentColor", "#424242")
     # keep the real accent blue where present; normalise it to our accent.
     if accent:
         txt = re.sub(r"#[0-9A-Fa-f]{6}", lambda m: m.group(0).upper(), txt)
@@ -52,17 +53,20 @@ def raster(path, accent):
     return list(im.getdata())
 
 def quantize(rgba):
-    # Force non-transparent pixels to white unless they are the accent blue.
+    # WordCraft LIGHT theme (theme/legacy.rs Tokens::light):
+    #   icon   = 0x424242 (dark grey) on light ribbon
+    #   accent = APP_COLOR = 0x3B5BDB
+    # Emit 0xAARRGGBB; NVP GpuDrawIcon reads c>>24 alpha, c&0xFFFFFF rgb.
     out = []
     for r, g, b, a in rgba:
         if a < 8:
             out.append(0)
             continue
         # accent-blue detection (r low, g mid, b high)
-        if b > 150 and g > 80 and r < 100:
-            out.append(0x8028B4FF)  # ABGR-ish? we'll emit 0xAARRGGBB
+        if b > 140 and g > 70 and r < 120 and b > r + 30:
+            out.append((a << 24) | 0x3B5BDB)   # real WordCraft APP_COLOR
         else:
-            out.append((a << 24) | 0xFFFFFF)
+            out.append((a << 24) | 0x424242)   # real WordCraft icon colour
     return out
 
 lines = []

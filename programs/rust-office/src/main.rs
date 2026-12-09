@@ -41,17 +41,34 @@ const RIBBON_H: i32 = 96;
 const RULER_H: i32 = 22;
 const STATUS_H: i32 = 28;
 const TOP_H: i32 = TITLE_H + TAB_H + RIBBON_H + RULER_H;
+const NAV_W: i32 = 210;   // real WordCraft Navigation pane (hero.png)
 
+// Exact light-theme tokens from the real WordCraft source
+// (crates/ui-egui/src/theme/legacy.rs: Tokens::light + APP_COLOR).
+// This is the appearance the upstream screenshots (docs/images/hero.png)
+// show, so the original UI renders as shipped instead of a dark re-skin.
 fn palette() -> Palette {
     Palette {
-        title: gfx::rgb(32, 36, 44), title_text: gfx::rgb(232, 238, 246),
-        accent: gfx::rgb(0, 120, 212), accent_dim: gfx::rgb(0, 90, 160),
-        tab_bg: gfx::rgb(24, 28, 35), ribbon_bg: gfx::rgb(44, 49, 58),
-        group_line: gfx::rgb(70, 78, 90), btn: gfx::rgb(58, 64, 74),
-        text: gfx::rgb(226, 232, 240), dim: gfx::rgb(150, 162, 178),
-        workspace: gfx::rgb(60, 64, 72), page: gfx::rgb(252, 252, 252),
-        ink: gfx::rgb(28, 30, 34), ruler: gfx::rgb(50, 55, 64),
-        status: gfx::rgb(32, 36, 44), on: gfx::rgb(0, 120, 212),
+        title: gfx::rgb(0xF0, 0xF0, 0xF0),      // title_bar
+        title_text: gfx::rgb(0x24, 0x24, 0x24), // text
+        accent: gfx::rgb(0x3B, 0x5B, 0xDB),     // APP_COLOR
+        accent_dim: gfx::rgb(0x2B, 0x47, 0xB5), // APP_INK
+        tab_bg: gfx::rgb(0xF0, 0xF0, 0xF0),     // tab_strip
+        ribbon_bg: gfx::rgb(0xF9, 0xF9, 0xF9),  // ribbon
+        group_line: gfx::rgb(0xE1, 0xE1, 0xE1), // border
+        btn: gfx::rgb(0xFF, 0xFF, 0xFF),        // input / button face
+        text: gfx::rgb(0x24, 0x24, 0x24),       // text
+        dim: gfx::rgb(0x61, 0x61, 0x61),        // text_dim
+        workspace: gfx::rgb(0xE6, 0xE6, 0xE6),  // canvas
+        page: gfx::rgb(0xFF, 0xFF, 0xFF),       // paper
+        ink: gfx::rgb(0x24, 0x24, 0x24),        // document text
+        ruler: gfx::rgb(0xFF, 0xFF, 0xFF),      // ruler
+        status: gfx::rgb(0xF0, 0xF0, 0xF0),     // status_bar
+        on: gfx::rgb(0xDD, 0xE3, 0xF8),         // checked tint
+        hover: gfx::rgb(0xE6, 0xE6, 0xE6),
+        checked_text: gfx::rgb(0x2B, 0x47, 0xB5),
+        icon: gfx::rgb(0x42, 0x42, 0x42),
+        page_shadow: gfx::rgb(0x00, 0x00, 0x00),
     }
 }
 
@@ -61,6 +78,7 @@ struct Palette {
     tab_bg: u32, ribbon_bg: u32, group_line: u32, btn: u32,
     text: u32, dim: u32, workspace: u32, page: u32, ink: u32,
     ruler: u32, status: u32, on: u32,
+    hover: u32, checked_text: u32, icon: u32, page_shadow: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -77,7 +95,7 @@ fn sample_document() -> Document {
 
     let mut p = Paragraph { kind: ParaKind::Normal, ..Default::default() };
     p.runs.push(Run { text: "A native word processor for NovaOS, built from the UI layer of ".into(), props: CharProps::default() });
-    p.runs.push(Run { text: "WordCraft".into(), props: CharProps { bold: true, color: 0x0078d4, ..Default::default() } });
+    p.runs.push(Run { text: "WordCraft".into(), props: CharProps { bold: true, color: 0x3B5BDB, ..Default::default() } });
     p.runs.push(Run { text: " — 13 ribbon tabs, 57 real SVG icons, 436k lines of source — running as a native NVP program (no PE, no Win32).".into(), props: CharProps::default() });
     d.paragraphs.push(p);
 
@@ -185,29 +203,37 @@ fn icon(id: Icon, x: i32, y: i32, s: i32) {
 // ---------------------------------------------------------------------------
 
 fn draw_title_bar(p: &Palette, w: i32, doc: &Document, src: &str) {
+    // Real WordCraft title bar is a flat light strip (no gradient).
     gfx::fill(0, 0, w, TITLE_H, p.title);
-    gfx::gradient_v(0, 0, w, TITLE_H, p.title, p.accent_dim);
+    gfx::fill(0, TITLE_H - 1, w, 1, p.group_line);
 
     gfx::round_rect(10, 9, 22, 22, 5, p.accent);
-    gfx::text(b"W", 16, 11, 0xffffff, 1);
-    gfx::text(b"Nova WordCraft", 40, 11, p.title_text, 1);
+    gfx::text(b"W", 16, 11, 0xffffff, 1);          // white on the blue app tile
+    gfx::text(b"Nova WordCraft", 40, 11, p.text, 1);
 
     let mut qx = 210;
     for ic in [Icon::Save, Icon::Undo, Icon::Redo] {
-        icon(ic, qx, 10, 18);
+        icon(ic, qx, 10, 18);                        // dark-grey icons on light
         qx += 26;
     }
 
+    // Centred document name, like the upstream "The Open Studio Handbook".
     let title = doc.title.as_bytes();
     let tw = gfx::utf8_text_width(title, 1);
     let tx = ((w - tw) / 2).max(qx + 12);
-    gfx::text(title, tx, 11, p.dim, 1);
+    gfx::text(title, tx, 11, p.text, 1);
 
     let sw = gfx::utf8_text_width(src.as_bytes(), 1);
-    gfx::text(src.as_bytes(), w - 96 - sw, 11, p.dim, 1);
+    gfx::text(src.as_bytes(), w - 210 - sw, 11, p.dim, 1);
+
+    // Upstream right side: a blue "Share" action button + a round avatar.
+    gfx::round_rect(w - 142, 8, 58, 24, 6, p.accent);
+    gfx::text(b"Share", w - 132, 13, 0xffffff, 1);
+    gfx::round_rect(w - 75, 9, 22, 22, 11, p.accent_dim);
+    gfx::text(b"A", w - 68, 15, 0xffffff, 1);
 
     for (i, c) in [gfx::rgb(240, 96, 92), gfx::rgb(245, 190, 80), gfx::rgb(96, 200, 120)].iter().enumerate() {
-        gfx::round_rect(w - 76 + i as i32 * 22, 13, 12, 12, 6, *c);
+        gfx::round_rect(w - 40 + i as i32 * 13, 14, 9, 9, 4, *c);
     }
 }
 
@@ -420,7 +446,7 @@ fn draw_ribbon(p: &Palette, w: i32, active: Tab, dirty: bool) {
 
     let lbl: &[u8] = if dirty { b"Unsaved" } else { b"Saved" };
     let lw = gfx::text_width(lbl, 1);
-    gfx::text(lbl, w - lw - 16, ry + 14, if dirty { gfx::rgb(255, 190, 90) } else { p.dim }, 1);
+    gfx::text(lbl, w - lw - 16, ry + 14, if dirty { p.accent_dim } else { p.dim }, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -429,8 +455,8 @@ fn draw_ribbon(p: &Palette, w: i32, active: Tab, dirty: bool) {
 
 fn draw_ruler(p: &Palette, w: i32, page_x: i32, page_w: i32) {
     let ry = TITLE_H + TAB_H + RIBBON_H;
-    gfx::fill(0, ry, w, RULER_H, p.ruler);
-    gfx::fill(0, ry + RULER_H - 1, w, 1, p.group_line);
+    gfx::fill(NAV_W, ry, w - NAV_W, RULER_H, p.ruler);
+    gfx::fill(NAV_W, ry + RULER_H - 1, w - NAV_W, 1, p.group_line);
     let mut inch = 0;
     let mut x = page_x;
     while x <= page_x + page_w {
@@ -467,6 +493,68 @@ fn draw_status(p: &Palette, w: i32, h: i32, doc: &Document, scroll: i32, max_scr
 }
 
 // ---------------------------------------------------------------------------
+// Navigation pane — the left rail shown in the upstream hero screenshot:
+// a search field, Headings/Pages/Results tabs, and the document outline.
+// ---------------------------------------------------------------------------
+fn draw_nav(p: &Palette, h: i32, doc: &Document) {
+    let y0 = TOP_H;
+    let y1 = h - STATUS_H;
+    gfx::fill(0, y0, NAV_W, y1 - y0, p.ribbon_bg);
+    gfx::fill(NAV_W - 1, y0, 1, y1 - y0, p.group_line);
+
+    // Search field
+    gfx::round_rect(10, y0 + 12, NAV_W - 20, 24, 4, gfx::rgb(0xFF, 0xFF, 0xFF));
+    gfx::draw_rect(10, y0 + 12, NAV_W - 20, 24, p.input_border(), 1);
+    gfx::text(b"Search document", 20, y0 + 19, gfx::rgb(0xA8, 0xA8, 0xA8), 1);
+
+    // Headings / Pages / Results tabs, Headings active with accent rule.
+    let tabs: [&[u8]; 3] = [b"Headings", b"Pages", b"Results"];
+    let mut tx = 12;
+    for (i, t) in tabs.iter().enumerate() {
+        let tw = gfx::text_width(t, 1);
+        gfx::text(t, tx, y0 + 52, if i == 0 { p.accent } else { p.dim }, 1);
+        if i == 0 { gfx::fill(tx, y0 + 66, tw, 2, p.accent); }
+        tx += tw + 18;
+    }
+    gfx::fill(10, y0 + 72, NAV_W - 20, 1, p.group_line);
+
+    // Outline: pull heading-style paragraphs from the real document model.
+    let mut oy = y0 + 96;
+    for para in &doc.paragraphs {
+        if oy > y1 - 44 { break; }
+        let is_head = matches!(para.kind, ParaKind::Title | ParaKind::Heading1 | ParaKind::Heading2 | ParaKind::Heading3);
+        if !is_head { continue; }
+        let mut txt = alloc::string::String::new();
+        for r in &para.runs { txt.push_str(&r.text); }
+        if txt.is_empty() { continue; }
+        let (indent, is_title) = match para.kind {
+            ParaKind::Title | ParaKind::Heading1 => (14, true),
+            ParaKind::Heading2 => (26, false),
+            _ => (38, false),
+        };
+        // small triangle marker for headings, matching the upstream outline
+        if is_title { gfx::text(b"\xbb", 4, oy, p.dim, 1); }
+        let bytes = txt.as_bytes();
+        // clip to the rail: ~7px per glyph at scale 1
+        let max_chars = ((NAV_W - indent - 18) / 7).max(1) as usize;
+        let shown = &bytes[..bytes.len().min(max_chars)];
+        gfx::text(shown, indent, oy, p.text, 1);
+        oy += 24;
+    }
+
+    // Bottom view strip.
+    gfx::fill(0, y1 - 34, NAV_W, 34, p.title);
+    gfx::fill(0, y1 - 34, NAV_W, 1, p.group_line);
+    gfx::text(b"Navigation", 12, y1 - 23, p.dim, 1);
+}
+
+// Helper for the input border colour (kept as a method-like accessor so the
+// palette literal above stays a plain data struct).
+impl Palette {
+    fn input_border(&self) -> u32 { gfx::rgb(0x8A, 0x8A, 0x8A) }
+}
+
+// ---------------------------------------------------------------------------
 // Page / document rendering with CJK-aware typesetting
 // ---------------------------------------------------------------------------
 
@@ -481,12 +569,13 @@ fn scale_for(half_pt: u16, kind: ParaKind) -> i32 {
 fn line_height(s: i32) -> i32 { (16 * s) + 6 }
 
 fn layout_and_paint(p: &Palette, w: i32, h: i32, doc: &Document, scroll: i32) -> LayoutInfo {
-    let page_w = (w - 160).min(900);
-    let page_x = (w - page_w) / 2;
+    let avail = w - NAV_W;
+    let page_w = (avail - 120).min(900);
+    let page_x = NAV_W + (avail - page_w) / 2;
     let view_top = TOP_H;
     let view_bottom = h - STATUS_H;
 
-    gfx::fill(0, view_top, w, view_bottom - view_top, p.workspace);
+    gfx::fill(NAV_W, view_top, w - NAV_W, view_bottom - view_top, p.workspace);
     gfx::fill_alpha(page_x + 8, view_top + 18 + 6, page_w, 4000, 0x000000, 64);
     gfx::fill(page_x, view_top + 18, page_w, 4000, p.page);
     gfx::set_clip(page_x, view_top, page_w, view_bottom - view_top);
@@ -581,8 +670,10 @@ pub extern "win64" fn nvp_main(api_ptr: *const api::NvpApi) -> ! {
         draw_title_bar(&p, w, &doc, doc_src);
         draw_tabs(&p, w, active);
         draw_ribbon(&p, w, active, dirty);
-        let page_w = (w - 160).min(900); let page_x = (w - page_w) / 2;
+        let avail = w - NAV_W;
+        let page_w = (avail - 120).min(900); let page_x = NAV_W + (avail - page_w) / 2;
         draw_ruler(&p, w, page_x, page_w);
+        draw_nav(&p, h, &doc);
         let layout = layout_and_paint(&p, w, h, &doc, scroll);
         let max_scroll = (layout.content_h - (h - STATUS_H - TOP_H)).max(0);
         draw_status(&p, w, h, &doc, scroll, max_scroll, "docx");
