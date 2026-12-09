@@ -59,7 +59,14 @@ void GpuDrawChar(char c, int x, int y, u32 color, int scale = 1);
 void GpuDrawText(const char* text, int x, int y, u32 color, int scale = 1);
 void GpuDrawTextShadow(const char* text, int x, int y, u32 color, u32 shadow, int scale = 1);
 int  GpuTextWidth(const char* text, int scale = 1);
+int  GpuUtf8TextWidth(const char* text, int scale = 1);
 int  GpuTextHeight(int scale = 1);
+
+// UTF-16 text (code units, host order).  Surrogate pairs are decoded to a
+// single codepoint; BMP chars map straight into the embedded glyph tables.
+// Returns the number of code units consumed.
+int  GpuDrawCjkText(const u16* utf16, int len, int x, int y, u32 color, int scale = 1);
+int  GpuCjkTextWidth(const u16* utf16, int len, int scale = 1);
 
 // Compact text mode: render the 16x32 glyph font at 8x16 (sampled), which
 // keeps low-resolution panels (1024x768, 1280x800) readable instead of using

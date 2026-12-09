@@ -35,6 +35,7 @@ build_one() {
 }
 
 build_one rust-browser nova-browser BROWSER.NVP
+build_one rust-office  nova-wordcraft WCRAFT.NVP
 build_one rust-hello   nova-hello   RHELLO.NVP
 
 # Fault-injection images: one crash mode each, with 8.3 file names so the

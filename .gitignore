@@ -44,3 +44,6 @@ build-nvp/
 programs/rust-browser/target/
 programs/rust-hello/target/
 programs/rust-crash/target/
+
+# Rust NVP build outputs (word processor)
+programs/rust-office/target/

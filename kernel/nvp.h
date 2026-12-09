@@ -54,7 +54,12 @@ enum : u32 {
     // v2: appends text / text_width / text_height / clear / present / key /
     //     sleep / http_get / read_file so a program can draw a full window and
     //     load documents without touching any kernel-internal symbol.
-    NVP_ABI_VERSION = 2,
+    // v3: appends pixel / line / rect / round_rect / gradient / alpha fills /
+    //     text shadow / CJK text / icon blit / clip / blend so a program can
+    //     render a real document or web page with the same primitives the
+    //     window manager uses.  Every v2 entry keeps its offset: old images
+    //     read `version` and only touch the first 160 bytes.
+    NVP_ABI_VERSION = 3,
     NVP_HEADER_SIZE = 64,
 };
 
@@ -101,6 +106,32 @@ struct NvpApi {
     int  (*http_get)(const char* host, const char* path,
                      char* out, u64 cap);                          // 0x90  bytes or <0
     int  (*read_file)(const char* path, char* out, u64 cap);        // 0x98  bytes or <0
+
+    // --- ABI v3 -------------------------------------------------------------
+    void (*pixel)(i32 x, i32 y, u32 c);                                     // 0xa0
+    void (*line)(i32 x0, i32 y0, i32 x1, i32 y1, u32 c);                    // 0xa8
+    void (*line_width)(i32 x0, i32 y0, i32 x1, i32 y1, u32 c, i32 w);       // 0xb0
+    void (*draw_rect)(i32 x, i32 y, i32 w, i32 h, u32 c, i32 thickness);    // 0xb8
+    void (*round_rect)(i32 x, i32 y, i32 w, i32 h, i32 r, u32 c);           // 0xc0
+    void (*round_rect_outline)(i32 x, i32 y, i32 w, i32 h, i32 r, u32 c,    // 0xc8
+                               i32 thickness);
+    void (*round_rect_alpha)(i32 x, i32 y, i32 w, i32 h, i32 r,             // 0xd0
+                             u32 c, u8 alpha);
+    void (*gradient_v)(i32 x, i32 y, i32 w, i32 h, u32 top, u32 bottom);    // 0xd8
+    void (*fill_alpha)(i32 x, i32 y, i32 w, i32 h, u32 c, u8 alpha);        // 0xe0
+    void (*text_shadow)(const char* s, i32 x, i32 y, u32 fg, u32 shadow,    // 0xe8
+                        int scale);
+    int  (*cjk_text)(const u16* utf16, int len, i32 x, i32 y, u32 fg,       // 0xf0
+                     int scale);
+    int  (*cjk_text_width)(const u16* utf16, int len, int scale);           // 0xf8
+    void (*draw_icon)(i32 x, i32 y, i32 size, const u32* pixels,            // 0x100
+                      int srcW, int srcH);
+    void (*set_clip)(i32 x, i32 y, i32 w, i32 h);                           // 0x108
+    void (*reset_clip)();                                                   // 0x110
+    void (*blur_rect)(i32 x, i32 y, i32 w, i32 h, i32 radius);              // 0x118
+    void (*present_rect)(i32 x, i32 y, i32 w, i32 h);                       // 0x120
+    void (*set_small_font)(bool on);                                        // 0x128
+    int  (*utf8_text_width)(const char* s, int scale);                      // 0x130
 };
 
 typedef void (*NvpEntry)(const NvpApi* api);

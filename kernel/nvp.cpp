@@ -168,6 +168,117 @@ static int nvp_read_file(const char* path, char* out, u64 cap)
     return (int)got;
 }
 
+// --- ABI v3 -----------------------------------------------------------------
+static void nvp_pixel(i32 x, i32 y, u32 c) { GpuPixel((int)x, (int)y, c); }
+
+static void nvp_line(i32 x0, i32 y0, i32 x1, i32 y1, u32 c)
+{
+    GpuDrawLine((int)x0, (int)y0, (int)x1, (int)y1, c);
+}
+
+static void nvp_line_width(i32 x0, i32 y0, i32 x1, i32 y1, u32 c, i32 w)
+{
+    if (w < 1) w = 1;
+    GpuDrawLineWidth((int)x0, (int)y0, (int)x1, (int)y1, c, (int)w);
+}
+
+static void nvp_draw_rect(i32 x, i32 y, i32 w, i32 h, u32 c, i32 t)
+{
+    if (w <= 0 || h <= 0) return;
+    if (t < 1) t = 1;
+    GpuDrawRect((int)x, (int)y, (int)w, (int)h, c, (int)t);
+}
+
+static void nvp_round_rect(i32 x, i32 y, i32 w, i32 h, i32 r, u32 c)
+{
+    if (w <= 0 || h <= 0) return;
+    GpuFillRoundRect((int)x, (int)y, (int)w, (int)h, (int)r, c);
+}
+
+static void nvp_round_rect_outline(i32 x, i32 y, i32 w, i32 h, i32 r, u32 c, i32 t)
+{
+    if (w <= 0 || h <= 0) return;
+    if (t < 1) t = 1;
+    GpuDrawRoundRect((int)x, (int)y, (int)w, (int)h, (int)r, c, (int)t);
+}
+
+static void nvp_round_rect_alpha(i32 x, i32 y, i32 w, i32 h, i32 r, u32 c, u8 a)
+{
+    if (w <= 0 || h <= 0) return;
+    GpuFillRoundRectAlpha((int)x, (int)y, (int)w, (int)h, (int)r, c, a);
+}
+
+static void nvp_gradient_v(i32 x, i32 y, i32 w, i32 h, u32 top, u32 bottom)
+{
+    if (w <= 0 || h <= 0) return;
+    GpuGradientV((int)x, (int)y, (int)w, (int)h, top, bottom);
+}
+
+static void nvp_fill_alpha(i32 x, i32 y, i32 w, i32 h, u32 c, u8 a)
+{
+    if (w <= 0 || h <= 0) return;
+    GpuFillRectAlpha((int)x, (int)y, (int)w, (int)h, c, a);
+}
+
+static void nvp_text_shadow(const char* s, i32 x, i32 y, u32 fg, u32 shadow, int scale)
+{
+    if (!s || !*s) return;
+    if (scale < 1) scale = 1;
+    if (scale > 8) scale = 8;
+    GpuDrawTextShadow(s, (int)x, (int)y, fg, shadow, scale);
+}
+
+static int nvp_cjk_text(const u16* s, int len, i32 x, i32 y, u32 fg, int scale)
+{
+    if (!s || len <= 0) return 0;
+    if (scale < 1) scale = 1;
+    if (scale > 8) scale = 8;
+    return GpuDrawCjkText(s, (int)len, (int)x, (int)y, fg, scale);
+}
+
+static int nvp_cjk_text_width(const u16* s, int len, int scale)
+{
+    if (!s || len <= 0) return 0;
+    if (scale < 1) scale = 1;
+    if (scale > 8) scale = 8;
+    return GpuCjkTextWidth(s, (int)len, scale);
+}
+
+static void nvp_draw_icon(i32 x, i32 y, i32 size, const u32* px, int sw, int sh)
+{
+    if (size <= 0 || !px || sw <= 0 || sh <= 0) return;
+    GpuDrawIcon((int)x, (int)y, (int)size, px, sw, sh);
+}
+
+static void nvp_set_clip(i32 x, i32 y, i32 w, i32 h)
+{
+    GpuSetClip((int)x, (int)y, (int)w, (int)h);
+}
+
+static void nvp_reset_clip() { GpuResetClip(); }
+
+static void nvp_blur_rect(i32 x, i32 y, i32 w, i32 h, i32 radius)
+{
+    if (w <= 0 || h <= 0) return;
+    GpuBlurRect((int)x, (int)y, (int)w, (int)h, (int)radius);
+}
+
+static void nvp_present_rect(i32 x, i32 y, i32 w, i32 h)
+{
+    if (w <= 0 || h <= 0) return;
+    GpuPresentRect((int)x, (int)y, (int)w, (int)h);
+}
+
+static void nvp_set_small_font(bool on) { GpuSetSmallFont(on); }
+
+static int nvp_utf8_text_width(const char* s, int scale)
+{
+    if (!s) return 0;
+    if (scale < 1) scale = 1;
+    if (scale > 8) scale = 8;
+    return GpuUtf8TextWidth(s, scale);
+}
+
 bool NvpHandleFault(InterruptRegs* regs)
 {
     if (!g_nvpRunning || !regs)
@@ -365,6 +476,27 @@ int NvpRunFile(const char* path)
     api.sleep       = nvp_sleep;
     api.http_get    = nvp_http_get;
     api.read_file   = nvp_read_file;
+
+    // --- ABI v3 -------------------------------------------------------------
+    api.pixel             = nvp_pixel;
+    api.line              = nvp_line;
+    api.line_width        = nvp_line_width;
+    api.draw_rect         = nvp_draw_rect;
+    api.round_rect        = nvp_round_rect;
+    api.round_rect_outline= nvp_round_rect_outline;
+    api.round_rect_alpha  = nvp_round_rect_alpha;
+    api.gradient_v        = nvp_gradient_v;
+    api.fill_alpha        = nvp_fill_alpha;
+    api.text_shadow       = nvp_text_shadow;
+    api.cjk_text          = nvp_cjk_text;
+    api.cjk_text_width    = nvp_cjk_text_width;
+    api.draw_icon         = nvp_draw_icon;
+    api.set_clip          = nvp_set_clip;
+    api.reset_clip        = nvp_reset_clip;
+    api.blur_rect         = nvp_blur_rect;
+    api.present_rect      = nvp_present_rect;
+    api.set_small_font    = nvp_set_small_font;
+    api.utf8_text_width   = nvp_utf8_text_width;
 
     NvpEntry entry = (NvpEntry)(void*)(img + h.entryOff);
     ShellPrint("nvp: '%s' image=%u B mem=%u B entry=+0x%x relocs=%u base=%p\n",
