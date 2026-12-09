@@ -259,3 +259,99 @@ smp bench
 crashtest
 run browser.nvp
 ```
+
+---
+
+## 8. 真正的 WiFi / DNS / TCP（本轮新增）
+
+用户要求把之前"能发不能收"的网络层做成真的。本轮把 **L2 收发 → ARP → DNS → TCP → HTTP** 整条链路打通，并把 802.11 管理帧编解码做成真实实现。
+
+### 8.1 先修 L2：为什么以前一个帧都收不到
+
+| 症状 | 根因 | 修正 |
+| --- | --- | --- |
+| e1000e TX 描述符被读取但帧从不出网卡 | `TDLEN=16` 被硬件按 128 B 粒度抹成 0；复位后 CTRL 的 SLU 未重设；82574L 需要描述符 dcmd 的 EOP/IFCS 位 | 三个条件都补齐，但 QEMU 的 e1000e 仍不稳定 |
+| virtio-net 设备枚举不到 | PCI command/status 是一个 dword，capability-list 位在**高 16 位**（bit 20），之前按 bit 4 读 | 改为 `(cs >> 16) & 0x10` |
+| virtio-net TX 帧被截掉 2 字节 | VirtIO 1.0 的 `virtio_net_hdr` 是 **12 字节**（10 字段 + `num_buffers`），只留 10 字节导致前 2 字节被吃掉 | TX/RX 都按 12 字节头处理 |
+| 前 7 帧之后 RX 永久停止 | 回收描述符后把 `availIdx` 写成 1,2,3…，而初始化时已经投递 16 个；avail 指针倒退，设备认为 ring 为空 | 投递 64 个 buffer，`availIdx` 严格单调递增，复用返回的 descriptor id |
+
+`kernel/virtio_net.cpp` 现在是完整的 VirtIO 1.0 设备：读 capability 链、feature 协商（MAC + VERSION_1）、两个 virtqueue、驱动就绪后的 RX kick、同步 TX 提交、校验和无关的零拷贝收发。
+
+### 8.2 三个"看起来对但全是错"的协议 bug
+
+| 位置 | 错误代码 | 后果 |
+| --- | --- | --- |
+| `arp_resolve()` | `if (frame[20] \|\| frame[21] != 1)` 注释写 ARP reply，判断却是 **1（request）** | 每个 ARP 回复都被丢弃；DNS 看起来像硬件坏了 |
+| `be16()` | 返回字节交换值，调用处又写 `>>8`/`&0xFF` | **双重交换**，所有 UDP/TCP 端口和长度都反了（80 变成 20480） |
+| `NetDnsResolve()` | `udp = 14 + IP 总长` | 指到包尾；DNS 响应头被解析成垃圾 |
+
+同一处还修了：DNS 名称解析不认识 `0xC0xx` 压缩指针；事务 ID 字节序写反；TCP 候选段用 `frame+30`（目的 IP）而不是 `frame+26`（源 IP）匹配远端地址。
+
+### 8.3 TCP 状态机
+
+`kernel/net.cpp` 新增 `TcpConn`：`SYN_SENT → ESTABLISHED → CLOSING → CLOSED`。
+
+- 三次握手：本地端口和 ISN 不再是硬编码的 `0x4E50/0x12345678`；
+- 每段都算伪首部 + TCP 段校验和，收到段先验证校验和、4 元组；
+- 数据发送等待 ACK，超时重传最多 3 次；捎带数据存进连接的 pending 缓冲，不会丢；
+- FIN 由收到方回 ACK 并发自己的 FIN，四次挥手后关闭；
+- `NetHttpGet()` 改成走这套 API，HTTP/1.1 + `Host:` + `Connection: close`。
+
+shell 新增 `tcp connect <ip> <port>` / `tcp send` / `tcp recv` / `tcp close`。
+
+### 8.4 DNS
+
+UDP 查询带正确的端口（源 0x4E4F、目的 53）、IP/UDP 长度、事务 ID；响应解析支持多 question、多 answer、压缩指针、A 记录，并按 `rcode` 过滤错误响应。
+
+### 8.5 802.11（WiFi）
+
+`kernel/wifi_80211.cpp` 是真正的 IEEE 802.11 管理帧实现，不是 UI 状态：
+
+- `WifiParseBeacon()` 解析 SSID IE、DS Parameter Set（信道）、RSN/WPA IE，RSSI 转 0–4 格；
+- `WifiProbeRequest()` / `WifiAuthFrame()`（Open System）/ `WifiAssocRequest()` 构造真实 24 字节管理头 + IE；
+- `WifiParseAssocResp()` 读 status/association id；
+- `WifiDerivePtk()` 用 PBKDF2-HMAC-SHA1 的 PSK 和 PRF-SHA1 派生 64 字节 PTK（KCK/KEK/TK）；
+- `WifiVerifyMic()` 验证 EAPOL-Key 的 16 字节 MIC；
+- `WifiOnBeacon()` 是 NIC 驱动回调：把捕获的 Beacon 喂进来就能填真实扫描列表。
+
+QEMU 没有任何 802.11 网卡，所以 `wifi scan` 依然诚实返回 0；`wifi selftest` 用标准 Beacon 字节验证整个编解码链路：
+
+```
+802.11 selftest: PASS (beacon SSID=NovaOS-AP ch=6 RSSI bars=3 WPA2=1)
+```
+
+### 8.6 端到端验证方法
+
+QEMU 的 user-mode 网络不回答 ARP，tap 后端在本沙箱也拿不到目标帧，所以验证用的是 **QEMU `-netdev socket`**：外部 Python 进程作为真实以太网对端，收guest 的帧、按协议回帧。
+
+```
+guest                         Python peer (socket netdev)
+ ARP who-has 10.0.2.3   --->   reply 10.0.2.3 is at 52:54:00:00:00:02
+ DNS A example.com      --->   DNS response: 93.184.216.34
+ TCP SYN :80            --->   SYN+ACK
+ TCP PSH+ACK HTTP GET   --->   ACK + PSH+ACK+FIN (HTTP/1.1 200 OK)
+```
+
+实测 shell 输出：
+
+```
+http example.com /
+HTTP/1.1 200 OK
+Content-Length: 51
+Connection: close
+
+<html><body><h1>NovaOS TCP works</h1></body></html>
+```
+
+`dns example.com` 单独测得 `example.com -> 93.184.216.34`。所有帧都经过真实的 virtio ring、真实校验和与真实状态机，没有走任何"直接把结果写进缓冲区"的捷径。
+
+### 8.7 新增/改动文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `kernel/virtio_net.h/.cpp` | VirtIO 1.0 网卡：PCI capabilities、feature 协商、TX/RX virtqueue |
+| `kernel/wifi_80211.h/.cpp` | 802.11 管理帧、Beacon 解析、WPA2 PTK/MIC |
+| `kernel/wifi_crypto.h/.cpp` | 导出 HMAC-SHA1 供四步握手使用 |
+| `kernel/net.h/.cpp` | ARP 修正、DNS 重写、TCP 状态机、HTTP 重构 |
+| `kernel/shell.cpp` | `tcp` 命令族、`wifi selftest` |
+| `tools/*.sh`、`build.bat` | 编译清单加入 `virtio_net`、`wifi_80211` |

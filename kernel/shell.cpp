@@ -19,6 +19,7 @@
 #include "sysmem.h"
 #include "wm.h"
 #include "wifi.h"
+#include "wifi_80211.h"
 #include "files.h"
 #include "settings.h"
 #include "startmenu.h"
@@ -140,6 +141,7 @@ static void cmd_help()
          "  net           network interface status\n"
          "  net arp <ip>  send an ARP request\n"
          "  net udp <ip> <port> <text>  send a UDP datagram\n"
+         "  tcp <connect|send|recv|close>  real TCP socket\n"
          "  gpu           GPU driver and mode details\n"
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
@@ -167,6 +169,7 @@ static void cmd_help()
          "  wifi scan     rescan access points\n"
          "  wifi list     list available networks\n"
          "  wifi info     show PCI adapter details\n"
+         "  wifi selftest verify 802.11 frame codecs\n"
          "  wifi connect <ssid>   associate with an AP\n"
          "  wifi disconnect       leave the current AP\n"
          "  poweroff      ACPI shutdown\n"
@@ -434,6 +437,57 @@ static void run_command(const char* line)
         else
             ShellPrint("dns: resolution failed\r\n");
     }
+    else if (strcmp(cmd, "tcp") == 0) {
+        static TcpConn sock;
+        static bool used = false;
+        const char* q = arg;
+        char verb[24] = { 0 };
+        usize vi = 0;
+        while (*q && *q != ' ' && vi + 1 < sizeof(verb)) verb[vi++] = *q++;
+        while (*q == ' ') ++q;
+        if (strcmp(verb, "connect") == 0) {
+            char target[64] = { 0 };
+            usize ti = 0;
+            while (*q && *q != ' ' && ti + 1 < sizeof(target)) target[ti++] = *q++;
+            while (*q == ' ') ++q;
+            u16 port = 0;
+            while (*q >= '0' && *q <= '9') port = (u16)(port * 10 + (u16)(*q++ - '0'));
+            u8 ip[4] = { 10, 0, 2, 2 };
+            int parts = 0; u32 val = 0;
+            for (const char* p = target; *p && parts < 4; ++p) {
+                if (*p >= '0' && *p <= '9') val = val * 10 + (u32)(*p - '0');
+                else { ip[parts++] = (u8)val; val = 0; }
+            }
+            if (parts < 4) ip[parts] = (u8)val;
+            if (!port) port = 80;
+            used = NetTcpConnect(ip, port, &sock);
+            ShellPrint("tcp: connect %u.%u.%u.%u:%u %s (state %s)\\r\\n",
+                       ip[0], ip[1], ip[2], ip[3], (u32)port,
+                       used ? "ok" : "failed", NetTcpState(&sock));
+        } else if (strcmp(verb, "send") == 0) {
+            if (!used || sock.state != TCP_ESTABLISHED) {
+                ShellPrint("tcp: no established connection\\r\\n");
+            } else {
+                usize n = strlen(q);
+                usize sent = NetTcpSend(&sock, (const u8*)q, n);
+                ShellPrint("tcp: sent %u/%u bytes\\r\\n", (u32)sent, (u32)n);
+            }
+        } else if (strcmp(verb, "recv") == 0) {
+            if (!used) { ShellPrint("tcp: no connection\\r\\n"); }
+            else {
+                char buf[1024];
+                usize n = NetTcpRecv(&sock, (u8*)buf, sizeof(buf) - 1, 30);
+                buf[n] = 0;
+                ShellPrint("tcp: recv %u bytes: %s\\r\\n", (u32)n, buf);
+            }
+        } else if (strcmp(verb, "close") == 0) {
+            if (used) NetTcpClose(&sock);
+            used = false;
+            ShellPrint("tcp: closed\\r\\n");
+        } else {
+            ShellPrint("tcp: state %s\\r\\n", used ? NetTcpState(&sock) : "closed");
+        }
+    }
     else if (strcmp(cmd, "net") == 0) {
         if (strcmp(arg, "arp") == 0 || strcmp(arg, "udp") == 0) {
             char target[32] = { 0 };
@@ -563,6 +617,11 @@ static void run_command(const char* line)
         ShellPrint("RAM drive: %d file(s)\n", n);
         for (int i = 0; i < n && i < 64; ++i)
             ShellPrint("  %-28s %8u bytes\n", RamFsName(i), RamFsSize(i));
+    }
+    else if (strcmp(cmd, "wifi") == 0 && strcmp(arg, "selftest") == 0) {
+        char buf[256];
+        Wifi80211Selftest(buf, sizeof(buf));
+        ShellPrint("%s\r\n", buf);
     }
     else if (strcmp(cmd, "wifi") == 0) {
         if (strcmp(arg, "scan") == 0) {

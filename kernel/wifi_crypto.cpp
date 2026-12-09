@@ -66,7 +66,7 @@ struct Sha1 {
     }
 };
 
-static void hmac_sha1(const u8* keyIn, usize keyLen, const u8* msg, usize msgLen,
+void WpaHmacSha1(const u8* keyIn, usize keyLen, const u8* msg, usize msgLen,
                       u8 out[20])
 {
     u8 key[64];
@@ -100,10 +100,10 @@ void WpaPsk(const char* ssid, const char* password, u8 out[32])
         block[ssidLen + 1] = 0;
         block[ssidLen + 2] = 0;
         block[ssidLen + 3] = (u8)blockIndex;
-        hmac_sha1((const u8*)password, passLen, block, ssidLen + 4, u);
+        WpaHmacSha1((const u8*)password, passLen, block, ssidLen + 4, u);
         memcpy(t, u, 20);
         for (u32 i = 1; i < 4096; ++i) {
-            hmac_sha1((const u8*)password, passLen, u, 20, u);
+            WpaHmacSha1((const u8*)password, passLen, u, 20, u);
             for (int j = 0; j < 20; ++j) t[j] ^= u[j];
         }
         if (blockIndex == 1) memcpy(out, t, 20);

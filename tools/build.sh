@@ -17,7 +17,7 @@ export LIB="$(cygpath -w "$MSVC/lib/x64");$(cygpath -w "$SDK/Lib/$VER/ucrt/x64")
 
 mkdir -p build
 ASMS="entry lowlevel isr wallpaper"
-SRCS="main serial format gdt idt paging heap gpu gpu_drv bootfs fs ata ntfs exfat usb audio keyboard mouse power gfx3d tasking teb shell wm wifi_crypto wifi icons files settings startmenu d2d1 drv html net pe dll win32 ramfs virtio ui ring nvp web cpu smp"
+SRCS="main serial format gdt idt paging heap gpu gpu_drv bootfs fs ata ntfs exfat usb audio keyboard mouse power gfx3d tasking teb shell wm wifi wifi_crypto wifi_80211 virtio_net icons files settings startmenu d2d1 drv html net pe dll win32 ramfs virtio ui ring nvp web cpu smp"
 CFLAGS="/nologo /c /std:c++20 /O2 /GS- /GR- /EHs-c- /Zl /W3 /wd4391 /wd4100 /wd4189 /utf-8 /D_CRT_SECURE_NO_WARNINGS"
 
 echo "[1/3] assembling"

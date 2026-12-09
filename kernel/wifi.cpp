@@ -3,6 +3,7 @@
 #include "format.h"
 #include "paging.h"
 #include "wifi_crypto.h"
+#include "wifi_80211.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS wireless subsystem.
@@ -162,9 +163,35 @@ const WifiDevice* WifiDeviceAt(int i)
 }
 bool WifiHardwarePresent() { return g_deviceCount > 0; }
 
+// Called by a future 802.11 NIC driver for every captured Beacon / Probe
+// Response.  The parsing and the association state are real; only the radio
+// hook is missing in this QEMU configuration.
+bool WifiOnBeacon(const u8* frame, usize len, int rssiDbm)
+{
+    BeaconInfo info;
+    if (!WifiParseBeacon(frame, len, rssiDbm, &info)) return false;
+    for (int i = 0; i < g_networkCount; ++i)
+        if (strcmp(g_networks[i].ssid, info.ssid) == 0) {
+            g_networks[i].signal = info.signal;
+            g_networks[i].channel = info.channel;
+            g_networks[i].secured = info.secured;
+            return true;
+        }
+    if (g_networkCount >= MAX_NETWORKS) return false;
+    WifiNetwork& n = g_networks[g_networkCount++];
+    memset(&n, 0, sizeof(n));
+    strncpy(n.ssid, info.ssid, sizeof(n.ssid) - 1);
+    n.signal = info.signal;
+    n.channel = info.channel;
+    n.secured = info.secured;
+    return true;
+}
+
 int WifiScan()
 {
     g_networkCount = 0;
+    // A real driver would inject captured Beacons through WifiOnBeacon() here.
+    // Without one we must not invent access points.
     // No scan driver: a PCI controller may be present, but nothing sends probe
     // requests or parses beacons yet.  Report zero networks rather than a
     // fabricated list; the UI then honestly shows an empty scan.

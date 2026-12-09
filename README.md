@@ -36,6 +36,16 @@ passes, `pre` is merged into `main` and the artifacts are regenerated on
   (first-fit free list: `kfree` really returns memory to the arena).
 - Native GPU driver (no VBE/VESA): Bochs/QEMU **stdvga** (DISPI), **virtio-gpu**
   2D, generic PCI LFB, with a GOP fallback.
+- **Real network stack**: VirtIO 1.0 NIC (feature negotiation, TX/RX
+  virtqueues, 12-byte `virtio_net_hdr`), ARP reply resolution, UDP DNS with
+  compression-pointer support, a TCP FSM with checksums/ACK/retransmission/FIN,
+  and `http <host> <path>` on top of it.  `tcp connect/send/recv/close` exposes
+  the socket directly.  QEMU user-mode networking does not answer ARP, so
+  `tcp`/`http` need a real peer (a TAP bridge or `-netdev socket`); see FIXES.md §8.
+- **802.11 management layer**: real Beacon/Probe/Auth/Assoc frame codecs,
+  WPA2-PSK PTK derivation and EAPOL-Key MIC verification, with `wifi selftest`.
+  Radio scan needs an 802.11 NIC; QEMU has none, so `wifi scan` reports 0
+  instead of fabricating access points.
 - `GPU.CFG` selects `driver=`, `width=`, `height=`, `bpp=` and an optional
   forced `mode=` (GOP index) from NTFS or the boot ESP.  The firmware mode list
   is probed by actually calling `SetMode` (some firmware hides the native mode

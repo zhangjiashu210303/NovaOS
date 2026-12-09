@@ -39,7 +39,7 @@ for %%f in (%SRCS%) do (
 )
 
 echo [3/3] linking BOOTX64.EFI
-link %LDFLAGS% build\entry.obj build\lowlevel.obj build\isr.obj build\wallpaper.obj build\main.obj build\serial.obj build\format.obj build\gdt.obj build\idt.obj build\paging.obj build\heap.obj build\gpu.obj build\gpu_drv.obj build\bootfs.obj build\fs.obj build\ramfs.obj build\ui.obj build\virtio.obj build\ata.obj build\ntfs.obj build\exfat.obj build\usb.obj build\audio.obj build\keyboard.obj build\mouse.obj build\power.obj build\gfx3d.obj build\tasking.obj build\wm.obj build\wifi_crypto.obj build\wifi.obj build\icons.obj build\files.obj build\settings.obj build\startmenu.obj build\d2d1.obj build\drv.obj build\html.obj build\net.obj build\shell.obj build\pe.obj build\dll.obj build\teb.obj build\win32.obj build\ring.obj build\web.obj build\nvp.obj build\cpu.obj build\smp.obj
+link %LDFLAGS% build\entry.obj build\lowlevel.obj build\isr.obj build\wallpaper.obj build\main.obj build\serial.obj build\format.obj build\gdt.obj build\idt.obj build\paging.obj build\heap.obj build\gpu.obj build\gpu_drv.obj build\bootfs.obj build\fs.obj build\ramfs.obj build\ui.obj build\virtio.obj build\ata.obj build\ntfs.obj build\exfat.obj build\usb.obj build\audio.obj build\keyboard.obj build\mouse.obj build\power.obj build\gfx3d.obj build\tasking.obj build\wm.obj build\wifi_crypto.obj build\wifi_80211.obj build\virtio_net.obj build\wifi.obj build\icons.obj build\files.obj build\settings.obj build\startmenu.obj build\d2d1.obj build\drv.obj build\html.obj build\net.obj build\shell.obj build\pe.obj build\dll.obj build\teb.obj build\win32.obj build\ring.obj build\web.obj build\nvp.obj build\cpu.obj build\smp.obj
 if errorlevel 1 exit /b 1
 
 copy /y build\BOOTX64.EFI esp\EFI\BOOT\BOOTX64.EFI >nul
