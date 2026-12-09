@@ -206,6 +206,8 @@ const char* VirtioLine(int i)
 #define VQ_F_NEXT  0x1
 #define VQ_F_WRITE 0x2
 
+// 2D command values from Linux include/uapi/linux/virtio_gpu.h and rcore-os/
+// virtio-drivers src/device/gpu/mod.rs (Command constants) -- kept identical.
 #define VG_CMD_GET_DISPLAY_INFO    0x0100
 #define VG_CMD_RESOURCE_CREATE_2D  0x0101
 #define VG_CMD_RESOURCE_UNREF      0x0102
@@ -214,9 +216,28 @@ const char* VirtioLine(int i)
 #define VG_CMD_TRANSFER_TO_HOST_2D 0x0105
 #define VG_CMD_RESOURCE_ATTACH     0x0106
 #define VG_CMD_RESOURCE_DETACH     0x0107
+#define VG_CMD_GET_EDID            0x010A   // VIRTIO_GPU_F_EDID (feature bit 1)
+
+// Cursor commands travel on virtqueue 1 (QUEUE_CURSOR in rcore).
+#define VG_CMD_UPDATE_CURSOR       0x0300
+#define VG_CMD_MOVE_CURSOR         0x0301
 
 #define VG_RESP_OK_NODATA  0x1100
 #define VG_RESP_OK_DISPLAY 0x1101
+#define VG_RESP_OK_EDID    0x1104
+
+// Device-specific feature bits (device_feature low dword).  Linux uapi
+// VIRTIO_GPU_F_*: VIRGL=0, EDID=1, RESOURCE_UUID=2, RESOURCE_BLOB=3,
+// CONTEXT_INIT=4.  We only consume EDID; 2D scanout needs no device features.
+#define VG_F_VIRGL          (1u << 0)
+#define VG_F_EDID           (1u << 1)
+#define VG_F_RESOURCE_UUID  (1u << 2)
+#define VG_F_RESOURCE_BLOB  (1u << 3)
+#define VG_F_CONTEXT_INIT   (1u << 4)
+
+#define VG_QUEUE_CURSOR      1      // control = 0, cursor = 1 (rcore/Linux)
+#define VG_CURSOR_SIZE       64     // QEMU virtio-gpu ARGB cursor is 64x64
+#define VG_RESOURCE_CURSOR   0xDADA // rcore RESOURCE_ID_CURSOR
 
 // Native pixels are EFI BlueGreenRedReserved8 (bytes B,G,R,X) == B8G8R8X8.
 #define VG_FORMAT_B8G8R8X8 2
@@ -255,6 +276,23 @@ struct VgTransfer {
     u32 padding;
 };
 struct VgFlush { VgHdr hdr; VgRect r; u32 resourceId; u32 padding; };
+// Linux virtio_gpu_cmd_get_edid / resp_edid, rcore CmdGetEdid / RespEdid.
+struct VgGetEdid { VgHdr hdr; u32 scanout; u32 padding; };
+struct VgRespEdid { VgHdr hdr; u32 size; u32 padding; u8 edid[1024]; };
+// Linux virtio_gpu_update_cursor / virtio_gpu_cursor_pos.  Cursor buffer has
+// NO response descriptor (rcore cursor_request sends an empty in-sg list).
+struct VgCursorPos { u32 scanoutId; u32 x; u32 y; u32 padding; };
+struct VgUpdateCursor {
+    VgHdr hdr;
+    VgCursorPos pos;
+    u32 resourceId;
+    u32 hotX;
+    u32 hotY;
+    u32 padding;
+};
+// Linux virtio_gpu_resource_unref / detach_backing.
+struct VgUnref   { VgHdr hdr; u32 resourceId; u32 padding; };
+struct VgDetach  { VgHdr hdr; u32 resourceId; u32 padding; };
 
 struct VqDesc { u64 addr; u32 len; u16 flags; u16 next; };
 struct VqUsedElem { u32 id; u32 len; };
@@ -263,6 +301,8 @@ struct VqUsedElem { u32 id; u32 len; };
 // on struct packing across compilers.
 struct VQueue {
     u16 size;
+    u16 index;                  // virtqueue index (control=0, cursor=1); the
+                                // value written to the notify register
     VqDesc* desc;
     volatile u16* availFlags;
     volatile u16* availIdx;
@@ -279,8 +319,12 @@ static volatile u8* g_vc = nullptr;      // common config
 static u64 g_notifyVa = 0;
 static u32 g_notifyMul = 0;
 static VQueue g_ctrlq{};
+static VQueue g_cursorq{};          // virtqueue 1: hardware cursor commands
+static u32  g_deviceFeatures = 0;   // device-specific feature bits (low dword)
+static u32  g_cursorSurfacePhys = 0;
 static VirtioGpuMode g_mode{};
 static bool g_gpuReady = false;
+static bool g_cursorReady = false;
 static char g_gpuStatus[96] = "not initialised";
 
 static u8  vc_r8(u32 off)  { return *(volatile u8*)(g_vc + off); }
@@ -322,6 +366,7 @@ static bool queue_setup(VQueue* q, u16 index)
     if (size < 4) size = 4;
 
     q->size = size;
+    q->index = index;
     q->desc = (VqDesc*)kmalloc_aligned((usize)sizeof(VqDesc) * size, 4096);
     // avail: flags(2) idx(2) ring[2*size] used_event(2)
     usize availBytes = 4 + (usize)2 * size + 2;
@@ -377,7 +422,7 @@ static bool vq_submit(VQueue* q, void* req, u32 reqLen, void* resp, u32 respLen)
     vq_fence();
     *q->availIdx = (u16)(*q->availIdx + 1);
     vq_fence();
-    *q->notify = 0;                       // queue index
+    *q->notify = q->index;                // queue index (control=0, cursor=1)
 
     u64 start = TimerTicks();
     while ((u16)(*q->usedIdx - q->lastUsed) == 0) {
@@ -396,13 +441,21 @@ static bool vq_submit(VQueue* q, void* req, u32 reqLen, void* resp, u32 respLen)
     return true;
 }
 
-static bool gpu_cmd(u32 type, const void* req, u32 reqLen, void* resp, u32 respLen)
+// Submit one command on `q`.  When `resp` is null a scratch buffer is used and
+// the device's response header is validated.  Cursor commands pass
+// `checkResp=false`: like rcore's cursor_request they carry no in-sg buffer,
+// so there is no response header to inspect (the device still completes the
+// descriptor chain).
+static bool gpu_cmd_q(VQueue* q, u32 type, const void* req, u32 reqLen,
+                      void* resp, u32 respLen, bool checkResp)
 {
     u8 local[512];
     if (!resp) { resp = local; respLen = sizeof(local); }
     memset(resp, 0, respLen);
-    if (!vq_submit(&g_ctrlq, (void*)req, reqLen, resp, respLen))
+    if (!vq_submit(q, (void*)req, reqLen, resp, respLen))
         return false;
+    if (!checkResp)
+        return true;
     u32 rtype = *(u32*)resp;
     if ((rtype & 0xFF00) == 0x1200) {     // VIRTIO_GPU_RESP_ERR_*
         format(g_gpuStatus, sizeof(g_gpuStatus), "cmd %04x rejected (%04x)",
@@ -417,6 +470,11 @@ static bool gpu_cmd(u32 type, const void* req, u32 reqLen, void* resp, u32 respL
         return false;
     }
     return true;
+}
+
+static bool gpu_cmd(u32 type, const void* req, u32 reqLen, void* resp, u32 respLen)
+{
+    return gpu_cmd_q(&g_ctrlq, type, req, reqLen, resp, respLen, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -489,19 +547,25 @@ bool VirtioGpuInit(u32 wantW, u32 wantH, VirtioGpuMode* out)
     status_set(VIRTIO_STATUS_ACKNOWLEDGE);
     status_set(VIRTIO_STATUS_DRIVER);
 
-    // 2. Feature negotiation.  We only need VIRTIO_F_VERSION_1 (bit 32) for a
-    //    modern device; every device-specific feature is optional and some
-    //    (VIRGL) require an extra context queue we do not implement.
+    // 2. Feature negotiation.  VIRTIO_F_VERSION_1 (bit 32) is required for a
+    //    modern device.  We additionally negotiate the device-specific EDID
+    //    bit (VIRTIO_GPU_F_EDID = bit 1 of feature word 0) when offered, so
+    //    VirtioGpuGetEdid() can read the monitor's real preferred mode.
+    //    VIRGL/BLOB need the context queue and 3D capsets we do not implement,
+    //    so they are deliberately left off (same choice as rcore's 2D path).
     vc_w32(VC_DFSELECT, 0);
     u32 devLo = vc_r32(VC_DF);
     vc_w32(VC_DFSELECT, 1);
     u32 devHi = vc_r32(VC_DF);
+    u32 wantLo = devLo & VG_F_EDID;         // EDID if the device offers it
+    g_deviceFeatures = wantLo;
     vc_w32(VC_GFSELECT, 0);
-    vc_w32(VC_GF, 0);
+    vc_w32(VC_GF, wantLo);
     vc_w32(VC_GFSELECT, 1);
     vc_w32(VC_GF, devHi & 1u);             // VIRTIO_F_VERSION_1
 
-    serial_printf("VirtIO-GPU: features lo=%08x hi=%08x\n", devLo, devHi);
+    serial_printf("VirtIO-GPU: features lo=%08x hi=%08x edid=%u\n",
+                  devLo, devHi, (u32)((wantLo & VG_F_EDID) != 0));
 
     status_set(VIRTIO_STATUS_FEATURES_OK);
     if (!(vc_r8(VC_STATUS) & VIRTIO_STATUS_FEATURES_OK)) {
@@ -511,12 +575,18 @@ bool VirtioGpuInit(u32 wantW, u32 wantH, VirtioGpuMode* out)
         return false;
     }
 
-    // 3. Control queue (index 0) carries every 2D command.
+    // 3. Control queue (index 0) carries every 2D command; cursor queue
+    //    (index 1) carries UPDATE/MOVE_CURSOR.  Both are present on QEMU's
+    //    virtio-gpu-pci.  A missing cursor queue is non-fatal (we just run
+    //    without a hardware pointer).
     if (!queue_setup(&g_ctrlq, 0)) {
         serial_printf("VirtIO-GPU: %s\n", g_gpuStatus);
         status_set(VIRTIO_STATUS_FAILED);
         return false;
     }
+    g_cursorReady = queue_setup(&g_cursorq, VG_QUEUE_CURSOR);
+    serial_printf("VirtIO-GPU: cursor queue %s\n",
+                  g_cursorReady ? "ready" : "absent");
 
     status_set(VIRTIO_STATUS_DRIVER_OK);
 
@@ -636,6 +706,184 @@ bool VirtioGpuFlush(int x, int y, int w, int h)
     f.r.w = (u32)w; f.r.h = (u32)h;
     f.resourceId = g_mode.resourceId;
     return gpu_cmd(VG_CMD_RESOURCE_FLUSH, &f, sizeof(f), nullptr, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Extended 2D protocol.  Wire layout + command order mirror the upstream
+// implementations (Linux virtgpu_vq.c / virtgpu_display.c and rcore-os/
+// virtio-drivers src/device/gpu/mod.rs::change_resolution / setup_cursor).
+// ---------------------------------------------------------------------------
+
+u32 VirtioGpuDeviceFeatures() { return g_deviceFeatures; }
+
+// rcore change_resolution(): tear the old resource down before creating the
+// new one, otherwise the host keeps a scanout bound to a resized backing.
+bool VirtioGpuSetMode(u32 width, u32 height)
+{
+    if (!g_gpuReady || !width || !height)
+        return false;
+    width &= ~7u;                            // blit paths want 8-byte rows
+    if (width == g_mode.width && height == g_mode.height)
+        return true;
+
+    // 1. Unbind scanout 0 (resource_id = 0 detaches it).
+    VgSetScanout clear{};
+    clear.hdr.type = VG_CMD_SET_SCANOUT;
+    clear.scanoutId = 0;
+    clear.resourceId = 0;
+    gpu_cmd(VG_CMD_SET_SCANOUT, &clear, sizeof(clear), nullptr, 0);
+
+    // 2. Detach the guest backing and release the host resource.
+    VgDetach det{};
+    det.hdr.type = VG_CMD_RESOURCE_DETACH;
+    det.resourceId = g_mode.resourceId;
+    gpu_cmd(VG_CMD_RESOURCE_DETACH, &det, sizeof(det), nullptr, 0);
+    VgUnref unref{};
+    unref.hdr.type = VG_CMD_RESOURCE_UNREF;
+    unref.resourceId = g_mode.resourceId;
+    gpu_cmd(VG_CMD_RESOURCE_UNREF, &unref, sizeof(unref), nullptr, 0);
+
+    // 3. Reuse the old surface when it is large enough; otherwise allocate.
+    usize bytes = (usize)width * height * 4;
+    u8* surface = (u8*)g_mode.surface;
+    if (!surface || (usize)g_mode.width * g_mode.height * 4 < bytes) {
+        surface = (u8*)kmalloc_aligned(bytes, 4096);
+        if (!surface) {
+            format(g_gpuStatus, sizeof(g_gpuStatus),
+                   "mode %ux%u surface alloc failed", width, height);
+            return false;
+        }
+    }
+    memset(surface, 0, bytes);
+
+    // 4. CREATE_2D -> ATTACH_BACKING -> SET_SCANOUT (rcore order).
+    VgCreate2D create{};
+    create.hdr.type = VG_CMD_RESOURCE_CREATE_2D;
+    create.resourceId = g_mode.resourceId ? g_mode.resourceId : 1;
+    create.format = VG_FORMAT_B8G8R8X8;
+    create.width = width;
+    create.height = height;
+    if (!gpu_cmd(VG_CMD_RESOURCE_CREATE_2D, &create, sizeof(create), nullptr, 0))
+        return false;
+
+    struct { VgAttach a; VgMemEntry e; } attach{};
+    attach.a.hdr.type = VG_CMD_RESOURCE_ATTACH;
+    attach.a.resourceId = create.resourceId;
+    attach.a.nrEntries = 1;
+    attach.e.addr = (u64)(usize)surface;
+    attach.e.length = (u32)bytes;
+    if (!gpu_cmd(VG_CMD_RESOURCE_ATTACH, &attach, sizeof(attach), nullptr, 0))
+        return false;
+
+    VgSetScanout scan{};
+    scan.hdr.type = VG_CMD_SET_SCANOUT;
+    scan.r.w = width;
+    scan.r.h = height;
+    scan.scanoutId = 0;
+    scan.resourceId = create.resourceId;
+    if (!gpu_cmd(VG_CMD_SET_SCANOUT, &scan, sizeof(scan), nullptr, 0))
+        return false;
+
+    g_mode.width = width;
+    g_mode.height = height;
+    g_mode.stride = width * 4;
+    g_mode.surface = surface;
+    g_mode.surfacePhys = (u64)(usize)surface;
+    g_mode.resourceId = create.resourceId;
+    format(g_gpuStatus, sizeof(g_gpuStatus), "ready %ux%u rsrc=%u",
+           width, height, create.resourceId);
+    serial_printf("VirtIO-GPU: mode set %s\n", g_gpuStatus);
+    return true;
+}
+
+bool VirtioGpuGetEdid(u32 scanout, u8* out, u32 cap, u32* outLen)
+{
+    if (outLen) *outLen = 0;
+    if (!g_gpuReady || !(g_deviceFeatures & VG_F_EDID) || !out || !cap)
+        return false;
+    VgGetEdid req{};
+    req.hdr.type = VG_CMD_GET_EDID;
+    req.scanout = scanout;
+    VgRespEdid resp{};
+    if (!gpu_cmd(VG_CMD_GET_EDID, &req, sizeof(req), &resp, sizeof(resp)))
+        return false;
+    if (resp.hdr.type != VG_RESP_OK_EDID)
+        return false;
+    u32 n = resp.size < sizeof(resp.edid) ? resp.size : sizeof(resp.edid);
+    if (n > cap) n = cap;
+    memcpy(out, resp.edid, n);
+    if (outLen) *outLen = n;
+    return true;
+}
+
+bool VirtioGpuSetupCursor(const u32* argb, u32 size)
+{
+    if (!g_gpuReady || !g_cursorReady || !argb)
+        return false;
+    if (size == 0 || size > VG_CURSOR_SIZE)
+        size = VG_CURSOR_SIZE;
+    usize bytes = (usize)size * size * 4;
+
+    u8* surface = (u8*)kmalloc_aligned(bytes, 4096);
+    if (!surface)
+        return false;
+    memcpy(surface, argb, (usize)size * size * 4);
+
+    // CREATE_2D(cursor) -> ATTACH_BACKING -> TRANSFER_TO_HOST_2D.
+    VgCreate2D create{};
+    create.hdr.type = VG_CMD_RESOURCE_CREATE_2D;
+    create.resourceId = VG_RESOURCE_CURSOR;
+    create.format = VG_FORMAT_B8G8R8X8;
+    create.width = size;
+    create.height = size;
+    if (!gpu_cmd(VG_CMD_RESOURCE_CREATE_2D, &create, sizeof(create), nullptr, 0)) {
+        return false;
+    }
+    struct { VgAttach a; VgMemEntry e; } attach{};
+    attach.a.hdr.type = VG_CMD_RESOURCE_ATTACH;
+    attach.a.resourceId = VG_RESOURCE_CURSOR;
+    attach.a.nrEntries = 1;
+    attach.e.addr = (u64)(usize)surface;
+    attach.e.length = (u32)bytes;
+    if (!gpu_cmd(VG_CMD_RESOURCE_ATTACH, &attach, sizeof(attach), nullptr, 0)) {
+        return false;
+    }
+    VgTransfer up{};
+    up.hdr.type = VG_CMD_TRANSFER_TO_HOST_2D;
+    up.r.w = size; up.r.h = size;
+    up.resourceId = VG_RESOURCE_CURSOR;
+    if (!gpu_cmd(VG_CMD_TRANSFER_TO_HOST_2D, &up, sizeof(up), nullptr, 0)) {
+        return false;
+    }
+
+    g_cursorSurfacePhys = (u64)(usize)surface;
+
+    // UPDATE_CURSOR goes on the cursor queue with no response buffer.
+    VgUpdateCursor cur{};
+    cur.hdr.type = VG_CMD_UPDATE_CURSOR;
+    cur.pos.scanoutId = 0;
+    cur.resourceId = VG_RESOURCE_CURSOR;
+    if (!gpu_cmd_q(&g_cursorq, VG_CMD_UPDATE_CURSOR, &cur, sizeof(cur),
+                   nullptr, 0, false)) {
+        return false;
+    }
+    return true;
+}
+
+bool VirtioGpuMoveCursor(int x, int y)
+{
+    if (!g_cursorReady || !g_gpuReady)
+        return false;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    VgUpdateCursor cur{};
+    cur.hdr.type = VG_CMD_MOVE_CURSOR;
+    cur.pos.scanoutId = 0;
+    cur.pos.x = (u32)x;
+    cur.pos.y = (u32)y;
+    cur.resourceId = VG_RESOURCE_CURSOR;
+    return gpu_cmd_q(&g_cursorq, VG_CMD_MOVE_CURSOR, &cur, sizeof(cur),
+                     nullptr, 0, false);
 }
 
 void VirtioSummary(char* out, usize cap)

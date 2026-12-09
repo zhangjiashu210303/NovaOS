@@ -52,3 +52,25 @@ const char* VirtioGpuStatus();
 // Upload a damaged rectangle from guest RAM to the host resource and flush it
 // to the scanout.  A full-frame flush is (0, 0, width, height).
 bool VirtioGpuFlush(int x, int y, int w, int h);
+
+// --- Extended 2D protocol (mirrors rcore-os/virtio-drivers::gpu and Linux
+// drivers/gpu/drm/virtio).  All commands use little-endian fields; x86 is LE.
+// Tear down the current scanout/backing/resource and rebuild it at a new size.
+// This is the teardown path of rcore's `change_resolution`:
+//   SET_SCANOUT(0) -> DETACH_BACKING -> UNREF -> CREATE_2D -> ATTACH -> SET_SCANOUT.
+bool VirtioGpuSetMode(u32 width, u32 height);
+
+// Hardware cursor on virtqueue 1.  `argb` is a square ARGB8888 (0xAARRGGBB)
+// bitmap of `size`x`size` (size <= 64); QEMU/virtio-gpu expects a 64x64 ARGB
+// cursor.  Mirrors rcore `setup_cursor` / `move_cursor`: CREATE_2D(cursor) ->
+// ATTACH_BACKING -> TRANSFER_TO_HOST_2D -> UPDATE_CURSOR, then MOVE_CURSOR.
+bool VirtioGpuSetupCursor(const u32* argb, u32 size);
+bool VirtioGpuMoveCursor(int x, int y);
+
+// VIRTIO_GPU_CMD_GET_EDID (feature bit VIRTIO_GPU_F_EDID).  Copies up to `cap`
+// bytes of the scanout's EDID blob into `out` and reports the real length.
+bool VirtioGpuGetEdid(u32 scanout, u8* out, u32 cap, u32* outLen);
+
+// Device-specific feature bits actually offered by the device (low dword):
+// bit0 VIRGL, bit1 EDID, bit3 RESOURCE_BLOB, ...  Useful for diagnostics.
+u32  VirtioGpuDeviceFeatures();
