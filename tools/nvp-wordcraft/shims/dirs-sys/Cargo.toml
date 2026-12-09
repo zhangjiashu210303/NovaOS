@@ -1,0 +1,9 @@
+[package]
+name = "dirs-sys"
+version = "0.5.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "NVP bare-metal dirs-sys shim: XDG paths rooted at /NOVA/home"
+[lib]
+name = "dirs_sys"
+path = "src/lib.rs"

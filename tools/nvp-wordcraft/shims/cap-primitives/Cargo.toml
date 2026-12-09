@@ -1,0 +1,9 @@
+[package]
+name = "cap-primitives"
+version = "4.0.3"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "NVP bare-metal cap-primitives shim: std::fs backed, no rustix/libc"
+[lib]
+name = "cap_primitives"
+path = "src/lib.rs"
