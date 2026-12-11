@@ -8,3 +8,6 @@ bool VirtioNetInit(u8 mac[6]);
 bool VirtioNetSend(const u8* frame, usize len);
 bool VirtioNetRecv(u8* frame, usize* cap);
 void VirtioNetStatus(char* out, usize cap);
+
+// Cumulative RX/TX packet and byte counters since boot (used by Argus).
+void VirtioNetStats(u64* rxPackets, u64* txPackets, u64* rxBytes, u64* txBytes);

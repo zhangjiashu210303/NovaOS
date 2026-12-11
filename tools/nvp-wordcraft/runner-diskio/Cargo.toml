@@ -1,0 +1,16 @@
+[package]
+name = "runner-diskio"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "runner-diskio"
+path = "src/main.rs"
+
+[dependencies]
+nvp-sys = { path = "/workspace/NovaOS/tools/nvp-wordcraft/nvp-sys" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = false

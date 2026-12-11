@@ -22,7 +22,7 @@ extern "C" {
 static WmWindow g_windows[WM_MAX_WINDOWS];
 static int g_screenW = 1920, g_screenH = 1080;
 static int g_zCounter = 0;
-static int g_defaultZ[WM_KIND_COUNT] = { 10, 11, 12, 13, 14, 15, 16, 17 };
+static int g_defaultZ[WM_KIND_COUNT] = { 10, 11, 12, 13, 14, 15, 16, 17, 18 };
 static bool g_everOpened[WM_KIND_COUNT];    // tracks first-open for tip badges
 static int  g_snapTarget = 0;                // 0 none, 1 left, 2 right, 3 max
 
@@ -149,6 +149,24 @@ void WmInit(int screenW, int screenH)
     WmFocus(WmIndexByKind(WM_TERMINAL));
 }
 
+// Default title per built-in kind.  WmOpen() passes a placeholder string, so
+// the window shell resolves a real name here instead of showing "nova window"
+// on every built-in window.
+static const char* kind_title(int kind)
+{
+    switch (kind) {
+    case WM_TERMINAL: return "终端";
+    case WM_3D:       return "3D 视图";
+    case WM_SYSTEM:   return "系统监视";
+    case WM_BROWSER:  return "浏览器";
+    case WM_WIFI:     return "Wi-Fi";
+    case WM_FILES:    return "文件";
+    case WM_SETTINGS: return "设置";
+    case WM_ARGUS:    return "Argus";
+    default:          return nullptr;
+    }
+}
+
 int WmCreate(int kind, const char* title, int x, int y, int w, int h)
 {
     for (int i = 0; i < WM_MAX_WINDOWS; ++i) {
@@ -160,7 +178,11 @@ int WmCreate(int kind, const char* title, int x, int y, int w, int h)
         win.kind = kind;
         win.x = x; win.y = y; win.w = w; win.h = h;
         win.rx = x; win.ry = y; win.rw = w; win.rh = h;
-        strncpy(win.title, title ? title : "window", sizeof(win.title) - 1);
+        const char* dt = kind_title(kind);
+        const char* use = title;
+        if (dt && (!title || strcmp(title, "nova window") == 0))
+            use = dt;
+        strncpy(win.title, use ? use : "window", sizeof(win.title) - 1);
         win.z = ++g_zCounter;
         return i;
     }
@@ -517,6 +539,13 @@ void WmTitleGlyph(int kind, int x, int y, int size, u32 col)
     case WM_SYSTEM:
         GpuDrawLine(cx - r, cy + r / 2, cx, cy - r, col);
         GpuDrawLine(cx, cy - r, cx + r, cy + r / 2, col);
+        break;
+    case WM_ARGUS:
+        // Eye: outer ring, dark pupil well, bright iris (the hundred-eyed
+        // watchman, reduced to something legible at 16 px).
+        GpuFillCircle(cx, cy, r, col);
+        GpuFillCircle(cx, cy, r * 2 / 3, design::ink0());
+        GpuFillCircle(cx, cy, r / 3, col);
         break;
     case WM_3D:
         GpuDrawRect(cx - r, cy - r, r * 2, r * 2, col, 1);

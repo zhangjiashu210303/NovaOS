@@ -12,7 +12,8 @@ enum WmKind {
     WM_APP      = 5,
     WM_FILES    = 6,
     WM_SETTINGS = 7,
-    WM_KIND_COUNT = 8,
+    WM_ARGUS    = 8,
+    WM_KIND_COUNT = 9,
 };
 
 static const int WM_MAX_WINDOWS = 16;

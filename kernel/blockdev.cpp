@@ -10,6 +10,10 @@ struct BdEntry { BlockDevice dev; };
 static BdEntry g_bd[8];
 static int g_bdCount = 0;
 
+// Cumulative I/O counters for the live disk graph in Argus.
+static u64 g_bdReadBytes = 0, g_bdWriteBytes = 0;
+static u64 g_bdReadOps = 0, g_bdWriteOps = 0;
+
 int BdEnumerate()
 {
     g_bdCount = 0;
@@ -71,24 +75,44 @@ bool BdRead(int index, u64 lba, u32 count, void* buf)
 {
     if (index < 0 || index >= g_bdCount) return false;
     const BlockDevice* b = &g_bd[index].dev;
+    bool ok = false;
     switch (b->type) {
-        case BD_TYPE_ATA:    return AtaReadEx((int)b->backend, lba, count, buf);
-        case BD_TYPE_ATAPI:  return AtapiRead((int)b->backend, lba, count, buf);
-        case BD_TYPE_FLOPPY: return FloppyRead(lba, count, buf);
+        case BD_TYPE_ATA:    ok = AtaReadEx((int)b->backend, lba, count, buf); break;
+        case BD_TYPE_ATAPI:  ok = AtapiRead((int)b->backend, lba, count, buf); break;
+        case BD_TYPE_FLOPPY: ok = FloppyRead(lba, count, buf); break;
         default: return false;
     }
+    if (ok) {
+        g_bdReadBytes += (u64)count * (b->sectorSize ? b->sectorSize : 512);
+        g_bdReadOps += 1;
+    }
+    return ok;
 }
 
 bool BdWrite(int index, u64 lba, u32 count, const void* buf)
 {
     if (index < 0 || index >= g_bdCount) return false;
     const BlockDevice* b = &g_bd[index].dev;
+    bool ok = false;
     switch (b->type) {
-        case BD_TYPE_ATA:    return AtaWriteEx((int)b->backend, lba, count, buf);
-        case BD_TYPE_FLOPPY: return FloppyWrite(lba, count, buf);
+        case BD_TYPE_ATA:    ok = AtaWriteEx((int)b->backend, lba, count, buf); break;
+        case BD_TYPE_FLOPPY: ok = FloppyWrite(lba, count, buf); break;
         // ATAPI CD/DVD is read-only (unless burn support is added).
         default: return false;
     }
+    if (ok) {
+        g_bdWriteBytes += (u64)count * (b->sectorSize ? b->sectorSize : 512);
+        g_bdWriteOps += 1;
+    }
+    return ok;
+}
+
+void BdStats(u64* readBytes, u64* writeBytes, u64* readOps, u64* writeOps)
+{
+    if (readBytes)  *readBytes  = g_bdReadBytes;
+    if (writeBytes) *writeBytes = g_bdWriteBytes;
+    if (readOps)    *readOps    = g_bdReadOps;
+    if (writeOps)   *writeOps   = g_bdWriteOps;
 }
 
 int BdFindAta(int ataIndex)

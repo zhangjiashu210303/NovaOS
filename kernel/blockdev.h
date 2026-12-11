@@ -33,3 +33,7 @@ bool BdWrite(int index, u64 lba, u32 count, const void* buf);
 
 // Find a block device by its ATA backend index (used by legacy code paths).
 int  BdFindAta(int ataIndex);
+
+// Cumulative I/O counters (bytes transferred and operation count) since boot.
+// Argus samples their deltas to draw the live disk-throughput graph.
+void BdStats(u64* readBytes, u64* writeBytes, u64* readOps, u64* writeOps);

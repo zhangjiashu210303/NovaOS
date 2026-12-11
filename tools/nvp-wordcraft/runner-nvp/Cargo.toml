@@ -1,0 +1,23 @@
+[package]
+name = "runner-nvp"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "runner-nvp"
+path = "src/main.rs"
+
+[dependencies]
+# Bridge: real build-std std -> NVP ABI v4 (external file, not part of upstream)
+nvp-sys = { path = "/workspace/NovaOS/tools/nvp-wordcraft/nvp-sys" }
+# WordCraft core crates — untouched upstream source, workspace dependencies
+wordcraft-ui-egui = { workspace = true }
+wordcraft-engine = { workspace = true }
+wordcraft-doc = { workspace = true }
+egui = { workspace = true, features = ["default_fonts"] }
+craft = { workspace = true }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = false

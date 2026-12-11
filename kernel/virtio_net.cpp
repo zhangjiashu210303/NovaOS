@@ -89,6 +89,7 @@ static u8 g_mac[6];
 static bool g_ready = false;
 static char g_status[128] = "not probed";
 static u32 g_rxPackets = 0, g_txPackets = 0;
+static u64 g_rxBytes = 0, g_txBytes = 0;
 static u8 g_rxBuf[64][2048];
 static u8 g_txBuf[2048 + 12];   // 12-byte VirtIO 1.0 virtio_net_hdr + frame
 
@@ -277,6 +278,7 @@ bool VirtioNetSend(const u8* frame, usize len)
     *g_tx.notify = 0;                 // per-queue notify address
     g_tx.head++;
     ++g_txPackets;
+    g_txBytes += len;
     {
         volatile VqUsed& u = g_tx.usedRing[(g_tx.head - 1) % g_tx.size];
     }
@@ -301,6 +303,7 @@ bool VirtioNetRecv(u8* frame, usize* cap)
     memcpy(frame, g_rxBuf[eid % g_rx.size] + 12, n);
     *cap = n;
     ++g_rxPackets;
+    g_rxBytes += n;
     if (n >= 14)
 
     // Buffers are posted once at init; a full exchange needs far fewer than
@@ -313,4 +316,12 @@ void VirtioNetStatus(char* out, usize cap)
 {
     if (!out || !cap) return;
     format(out, cap, "%s  TX=%u RX=%u", g_status, g_txPackets, g_rxPackets);
+}
+
+void VirtioNetStats(u64* rxPackets, u64* txPackets, u64* rxBytes, u64* txBytes)
+{
+    if (rxPackets) *rxPackets = g_rxPackets;
+    if (txPackets) *txPackets = g_txPackets;
+    if (rxBytes)   *rxBytes   = g_rxBytes;
+    if (txBytes)   *txBytes   = g_txBytes;
 }

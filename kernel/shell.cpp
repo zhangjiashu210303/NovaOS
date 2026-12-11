@@ -38,6 +38,7 @@
 #include "nvp.h"
 #include "ui.h"
 #include "design.h"
+#include "argus.h"
 #include "html.h"
 #include "browser_page.h"
 #include "web.h"
@@ -704,6 +705,10 @@ static void run_command(const char* line)
         WmOpen(WM_TERMINAL);
     else if (strcmp(cmd, "sys") == 0)
         WmOpen(WM_SYSTEM);
+    else if (strcmp(cmd, "argus") == 0) {
+        ArgusReset();
+        WmOpen(WM_ARGUS);
+    }
     else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0) {
         WebLoad(arg && *arg ? arg : "");
         WmOpen(WM_BROWSER);
@@ -1569,6 +1574,10 @@ static void content_click(int kind, int mx, int my)
         SettingsClick(mx, my);
         return;
     }
+    if (kind == WM_ARGUS) {
+        ArgusClick(kind, mx, my);
+        return;
+    }
     if (kind != WM_WIFI)
         return;
     int idx = WmIndexByKind(WM_WIFI);
@@ -1610,6 +1619,8 @@ static void paint_content(int kind, int x, int y, int w, int h, int mx, int my)
         FilesDraw(x, y, w, h, mx, my);
     else if (kind == WM_SETTINGS)
         SettingsDraw(x, y, w, h, mx, my);
+    else if (kind == WM_ARGUS)
+        ArgusDraw(x, y, w, h, mx, my);
     else if (kind == WM_3D) {
         float yaw = (float)((TimerTicks() / 3) & 63) * 0.09817f;
         float pitch = 0.45f + (float)((TimerTicks() / 7) & 31) * 0.0196f;
@@ -1642,7 +1653,7 @@ struct TaskButton {
 static int  g_btnAnim[TB_MAX] = { 0 };
 static bool g_btnAnimating = false;
 static const char* k_btnLabels[TB_MAX] = {
-    "开始", "搜索", "终端", "文件", "设置", "浏览器", "Wi-Fi", "监视器", "3D", "电源"
+    "开始", "搜索", "终端", "文件", "设置", "浏览器", "Wi-Fi", "监视器", "Argus", "3D", "电源"
 };
 
 // Shared dock geometry.  Layout, drawing and hit-testing all read this so a
@@ -1654,7 +1665,7 @@ struct DockGeom {
 static DockGeom g_dock = { 0 };
 
 // Grouping drives the 1px separators: launcher+tray-ish actions | apps | power.
-static int dock_group(int i) { return i <= 1 ? 0 : (i <= 8 ? 1 : 2); }
+static int dock_group(int i) { return i <= 1 ? 0 : (i <= 9 ? 1 : 2); }
 
 static int taskbar_buttons(TaskButton* buttons)
 {
@@ -1670,9 +1681,9 @@ static int taskbar_buttons(TaskButton* buttons)
 
     // kind codes: 100 = search, 101 = power, 200 = start menu
     static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_SETTINGS,
-                                 WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_3D, 101 };
+                                 WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_ARGUS, WM_3D, 101 };
     static const char* tips[] = { "Start", "Search", "Terminal", "Files", "Settings",
-                                  "Web", "Wi-Fi", "System", "3D", "Power" };
+                                  "Web", "Wi-Fi", "System", "Argus", "3D", "Power" };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
 
     int inner = 0;
@@ -1727,6 +1738,13 @@ static void task_icon(int kind, int x, int y, int size)
         u32 c = GpuColor(255, 255, 255);
         GpuDrawLine(cx, cy - r - 1, cx, cy, c);
         GpuDrawRect(cx - r, cy - 2, r * 2, 4, c, 2);
+        return;
+    }
+    if (kind == WM_ARGUS) {              // Argus: the eye
+        int cx = x + size / 2, cy = y + size / 2, r = size / 3;
+        GpuFillCircle(cx, cy, r, GpuColor(255, 255, 255));
+        GpuFillCircle(cx, cy, r * 2 / 3, GpuColor(20, 23, 29));
+        GpuFillCircle(cx, cy, r / 3, design::accent());
         return;
     }
     int id = ICON_GRID;
@@ -2027,6 +2045,7 @@ void ShellRun()
             bool terminalFront = front >= 0 && WmAt(front)->kind == WM_TERMINAL;
             bool settingsFront = front >= 0 && WmAt(front)->kind == WM_SETTINGS;
             bool filesFront = front >= 0 && WmAt(front)->kind == WM_FILES;
+            bool argusFront = front >= 0 && WmAt(front)->kind == WM_ARGUS;
             bool appFront = front >= 0 && WmAt(front)->kind == WM_APP;
             // Start menu consumes all keyboard input while open.
             if (StartMenuIsOpen()) {
@@ -2046,6 +2065,11 @@ void ShellRun()
             // Settings forwards navigation keys (Escape closes it).
             else if (settingsFront) {
                 SettingsKey(c);
+                g_lastDraw = 0;
+            }
+            else if (argusFront) {
+                if (c == 27) WmClose(WM_ARGUS);
+                else         ArgusKey(c);
                 g_lastDraw = 0;
             }
             else if (filesFront) {
@@ -2089,6 +2113,8 @@ void ShellRun()
                 int afront = WmFront();
                 if (afront >= 0 && WmAt(afront)->kind == WM_APP)
                     WmAppCallKey(afront, 0x100 | sk);
+                else if (afront >= 0 && WmAt(afront)->kind == WM_ARGUS)
+                    ArgusSpecial(sk);
                 else if (afront >= 0 && WmAt(afront)->kind == WM_FILES && sk == 7)
                     FilesKey(46, KeyboardCtrl());
                 g_lastDraw = 0;
@@ -2143,8 +2169,11 @@ void ShellRun()
         u64 minute = now / 6000;            // 100 Hz PIT
         bool clockDue = (minute != g_lastMinute);
         int front = WmFront();
+        int argusIdx = WmIndexByKind(WM_ARGUS);
+        bool argusLive = argusIdx >= 0 && !WmAt(argusIdx)->minimized;
+        bool argusDue = argusLive && (now - g_lastDraw >= 10);   // 10 Hz refresh
         bool animated = (front >= 0 && WmAt(front)->kind == WM_3D) ||
-                        WmAppsConsumeDirty() ||
+                        WmAppsConsumeDirty() || argusDue ||
                         StartMenuIsOpen() || WmSnapTarget() != 0 ||
                         g_btnAnimating || uiAnyAnimating();
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
