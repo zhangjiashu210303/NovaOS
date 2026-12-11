@@ -2,6 +2,9 @@
 
 #include "types.h"
 
+// Forward declaration for the extended v5 header used by TLS + NVL imaging.
+struct NvpHeaderV5;
+
 // ---------------------------------------------------------------------------
 // NVP — NovaOS Native Program
 // ---------------------------------------------------------------------------
@@ -63,8 +66,14 @@ enum : u32 {
     //     process args/env — the substrate a Rust `std` compatibility layer
     //     needs so large programs (WordCraft-class) can run as native NVP
     //     images.  Again every old entry keeps its offset.
-    NVP_ABI_VERSION = 4,
+    // v5: adds TLS initialization + shared-library (NVL) loading.  Programs
+    //     may use a 96-byte extended header to describe their PT_TLS image;
+    //     the loader sets up FS.base before entering the program so Rust
+    //     `thread_local!` works.  The NvpApi table gains set_tls/load_lib/
+    //     get_export/unload_lib at the end.  All old offsets are preserved.
+    NVP_ABI_VERSION = 5,
     NVP_HEADER_SIZE = 64,
+    NVP_HEADER_SIZE_V5 = 96,
 };
 
 #define NVP_MAGIC_BYTES 'N','V','O','S','P','R','G', 0x01
@@ -81,6 +90,53 @@ struct NvpHeader {
     u64 reserved;       // 0x20
     char name[24];      // 0x28
 };                      // 0x40
+NOVA_PACKED_END
+
+// --- ABI v5 extended header -------------------------------------------------
+// A v5 image sets headerSize=96.  Bytes 0..64 are the classic header above;
+// the loader reads the TLS descriptor only when abiVersion>=5.  `tlsOff` is a
+// byte offset from the image base to a copy of the PT_TLS initialization image
+// that mknvp_elf.py appends after the relocation table.  tlsFileSize is the
+// PT_TLS p_filesz (.tdata), tlsMemSize the p_memsz (.tdata+.tbss), tlsAlign the
+// p_align.  All zero means "no TLS" (v1-v4 programs are unaffected).
+NOVA_PACKED
+struct NvpHeaderV5 {
+    NvpHeader base;        // 0x00 .. 0x40
+    u32 tlsOff;            // 0x40  image offset of PT_TLS init image, or 0
+    u32 tlsFileSize;       // 0x44  p_filesz
+    u32 tlsMemSize;        // 0x48  p_memsz
+    u32 tlsAlign;          // 0x4c  p_align (0 => no TLS)
+    u64 reserved2;         // 0x50  future use (NVL metadata anchor)
+};                         // 0x58 .. rounded to 0x60 by headerSize=96
+NOVA_PACKED_END
+
+// --- NVL (NovaOS Library) ----------------------------------------------------
+// A library is a position-independent image in the same format as an NVP, but
+// with magic 'N','V','O','S','L','I','B',0x01 and a function export table at a
+// fixed image offset.  The loader maps it, applies RELATIVE relocations, sets
+// up its TLS on first use, and keeps it resident.  The caller receives a
+// pointer to the export table through api->load_lib / api->get_export.
+enum : u32 {
+    NVL_MAGIC_BYTES_A = 0x4C534F56u,   // 'NVOS' little-endian
+    NVL_EXPORT_MAGIC  = 0x584C564Eu,   // 'NVLX' little-endian
+    NVL_MAX_LIBS      = 16u,
+};
+
+NOVA_PACKED
+struct NvlExportEntry {
+    u32 nameOff;      // byte offset into the library's export-name blob
+    u32 funcOff;      // byte offset from library image base to the function
+};                    // 8 bytes
+NOVA_PACKED_END
+
+NOVA_PACKED
+struct NvlExportTable {
+    u32 magic;        // NVL_EXPORT_MAGIC
+    u32 version;      // 1
+    u32 count;        // number of entries
+    u32 nameBlobOff;  // image offset of NUL-separated export names
+    NvlExportEntry entries[];
+};                    // 16 bytes + count*8
 NOVA_PACKED_END
 
 // Native service table.  Field order is ABI: programs index it directly, so
@@ -159,6 +215,22 @@ struct NvpApi {
     int  (*argc)();                                                         // 0x188
     int  (*argv)(int index, char* out, u64 cap);                            // 0x190
     int  (*env_get)(const char* key, char* out, u64 cap);                   // 0x198
+
+    // --- ABI v5: TLS + shared libraries ------------------------------------
+    // Set up the calling program's FS.base / TCB from a PT_TLS image.  Called
+    // once by the std bridge before any thread_local! access.  Returns 0 on
+    // success, negative on allocation failure.
+    int  (*set_tls)(const void* tlsImage, u32 fileSize, u32 memSize,        // 0x1a0
+                    u32 align);
+    // Load a library image from the file system.  Returns a handle (>0), or
+    // negative on error.  The library stays resident until program exit.
+    int  (*load_lib)(const char* path);                                     // 0x1a8
+    // Resolve an exported function by name in a loaded library.  Returns the
+    // absolute address (already relocated) or nullptr if not found.
+    void* (*get_export)(int handle, const char* name);                      // 0x1b0
+    // Get a pointer to the library's NvpApi-compatible service table that it
+    // should use (the SAME table the program uses, so no duplicate services).
+    const void* (*lib_api)();                                               // 0x1b8
 };
 
 typedef void (*NvpEntry)(const NvpApi* api);
@@ -179,3 +251,10 @@ bool NvpHandleFault(InterruptRegs* regs);
 // Diagnostics for the most recent run.
 int         NvpLastExit();
 const char* NvpLastFault();
+
+// ABI v5: true when `data` begins with the NVL (library) magic.
+bool NvlIsImage(const void* data, usize size);
+
+// ABI v5: set FS.base / TCB for the currently running program from a PT_TLS
+// image.  Exposed through NvpApi::set_tls; declared here for completeness.
+int  NvpSetTls(const void* tlsImage, u32 fileSize, u32 memSize, u32 align);

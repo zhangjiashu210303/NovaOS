@@ -51,3 +51,9 @@ programs/rust-office/target/
 # Rust standard library + std-demo build outputs
 programs/nova_std/target/
 programs/std-demo/target/
+
+# NVP/NVL native program binaries are build artifacts.  Sources live in the
+# wordcraft-src workspace; regenerate into esp/NOVAOS at deploy time (these
+# include a 150MB WordCraft image that must never enter git).
+esp/NOVAOS/*.NVP
+esp/NOVAOS/*.NVL

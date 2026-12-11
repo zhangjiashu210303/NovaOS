@@ -51,14 +51,24 @@ usize align_up(usize v, usize a)
 inline u8* block_start(Block* b) { return (u8*)b - b->lead; }
 inline u8* block_end(Block* b)   { return (u8*)b + b->span; }
 
+// A node is trustworthy only if it points inside the arena and carries the
+// magic.  Corruption here used to walk into unmapped memory (the NVP loader
+// unmaps low addresses), so validate before dereferencing link fields.
+static inline bool block_ok(const Block* b)
+{
+    return b && (u8*)b >= g_base && (u8*)b + HDR_SIZE <= g_base + g_size &&
+           b->magic == HEAP_MAGIC;
+}
+
 void list_insert(Block* b)
 {
     Block* cur = g_first;
     Block* prev = nullptr;
-    while (cur && (usize)cur < (usize)b) {
+    while (block_ok(cur) && (usize)cur < (usize)b) {
         prev = cur;
         cur = cur->next;
     }
+    if (!block_ok(cur)) cur = nullptr;   // drop a corrupt tail rather than write through it
     b->prev = prev;
     b->next = cur;
     if (prev) prev->next = b;
@@ -68,9 +78,11 @@ void list_insert(Block* b)
 
 void list_remove(Block* b)
 {
-    if (b->prev) b->prev->next = b->next;
-    else         g_first = b->next;
-    if (b->next) b->next->prev = b->prev;
+    Block* p = block_ok(b->prev) ? b->prev : nullptr;
+    Block* n = block_ok(b->next) ? b->next : nullptr;
+    if (p) p->next = n;
+    else   g_first = n;
+    if (n) n->prev = p;
     b->next = nullptr;
     b->prev = nullptr;
 }
@@ -80,16 +92,24 @@ void list_remove(Block* b)
 // payload, so it is naturally aligned to the caller's alignment.
 Block* split_tail(Block* b, usize need)
 {
-    u8* tail = (u8*)b + need;
+    // `need` is measured from the *block start* (which sits `lead` bytes
+    // before the header when alignment padding was inserted).  Placing the
+    // split header at `b + need` would overshoot by `lead` -- catastrophic for
+    // big-alignment blocks (e.g. the 2 MiB-aligned NVP stack) whose lead can be
+    // megabytes: the new header lands outside the block and overwrites a
+    // neighbour's next/prev pointers, corrupting the free list.  Anchor on the
+    // true block start instead.
+    u8* start = block_start(b);
+    u8* tail = start + need;
     Block* nb = (Block*)tail;
-    nb->span = b->span - need;
+    nb->span = (usize)(block_end(b) - tail);
     nb->lead = 0;
     nb->size = 0;
     nb->magic = HEAP_MAGIC;
     nb->flags = BLOCK_FREE;
     nb->reserved = 0;
     list_insert(nb);
-    b->span = need;
+    b->span = (usize)(tail - (u8*)b);
     return nb;
 }
 
@@ -99,7 +119,7 @@ void* alloc_locked(usize size, usize align)
     // an aligned payload of `size` bytes.  The payload of a free block starts
     // at its existing header, so stricter alignment can only be served when
     // that address already satisfies it.
-    for (Block* b = g_first; b; b = b->next) {
+    for (Block* b = g_first; block_ok(b); b = b->next) {
         if (!(b->flags & BLOCK_FREE))
             continue;
         u8* payload = (u8*)b + HDR_SIZE;
@@ -107,9 +127,12 @@ void* alloc_locked(usize size, usize align)
             continue;
         u8* start = block_start(b);
         usize need = align_up((usize)(payload - start) + size, 16);
-        if (need > b->span)
+        // b->span is measured from the header; the block really starts `lead`
+        // bytes earlier, so its full extent from `start` is span+lead.
+        usize total = b->span + b->lead;
+        if (need > total)
             continue;
-        if (b->span - need >= MIN_SPLIT)
+        if (total - need >= MIN_SPLIT)
             split_tail(b, need);
         b->lead = (usize)((u8*)b - start);
         b->size = size;
@@ -201,7 +224,7 @@ void kfree(void* p)
     b->flags |= BLOCK_FREE;
 
     // Merge with the previous free neighbour.
-    Block* prev = b->prev;
+    Block* prev = block_ok(b->prev) ? b->prev : nullptr;
     if (prev && (prev->flags & BLOCK_FREE) && block_end(prev) == block_start(b)) {
         prev->span = (usize)(block_end(b) - (u8*)prev);
         list_remove(b);
@@ -209,7 +232,7 @@ void kfree(void* p)
     }
 
     // Merge with the next free neighbour.
-    Block* next = b->next;
+    Block* next = block_ok(b->next) ? b->next : nullptr;
     if (next && (next->flags & BLOCK_FREE) && block_end(b) == block_start(next)) {
         b->span = (usize)(block_end(next) - (u8*)b);
         list_remove(next);

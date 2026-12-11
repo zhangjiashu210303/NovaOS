@@ -1,5 +1,6 @@
 #include "ntfs.h"
 #include "ata.h"
+#include "blockdev.h"
 #include "format.h"
 #include "serial.h"
 
@@ -44,6 +45,13 @@ static u64 g_serial = 0;
 static Run g_mftRuns[32];
 static int g_mftRunCount = 0;
 
+// Volume-aware I/O context.  When g_useBd is true, sector reads/writes go
+// through the unified block-device layer at (g_bd, g_partLba + LBA).  The legacy
+// path (AtaReadSectors) is retained for the built-in single-disk helper.
+static int  g_bd = 0;
+static u64  g_partLba = 0;
+static bool g_useBd = false;
+
 alignas(16) static u8 g_raw[8192];
 alignas(16) static u8 g_scratch[8192];
 alignas(16) static u8 g_record[8192];
@@ -69,6 +77,20 @@ static i64 read_le_signed(const u8* p, int n)
     return (i64)v;
 }
 
+static bool device_read(u64 lba, u32 sectors, u8* buf)
+{
+    if (g_useBd)
+        return BdRead(g_bd, g_partLba + lba, sectors, buf);
+    return AtaReadSectors(lba, sectors, buf);
+}
+
+static bool device_write(u64 lba, u32 sectors, const u8* buf)
+{
+    if (g_useBd)
+        return BdWrite(g_bd, g_partLba + lba, sectors, buf);
+    return AtaWriteSectors(lba, sectors, buf);
+}
+
 static bool read_bytes(u64 offset, u8* dst, usize size)
 {
     u64 lba = offset / g_bps;
@@ -76,9 +98,38 @@ static bool read_bytes(u64 offset, u8* dst, usize size)
     u32 sectors = (u32)((skip + size + g_bps - 1) / g_bps);
     if (!sectors || sectors > 32)
         return false;
-    if (!AtaReadSectors(lba, sectors, g_io))
+    if (!device_read(lba, sectors, g_io))
         return false;
     memcpy(dst, g_io + skip, size);
+    return true;
+}
+
+// Write `size` bytes at a byte offset.  Partial first/last sectors are
+// read-modify-written so cluster-aligned writes stay simple and safe.
+static bool write_bytes(u64 offset, const u8* src, usize size)
+{
+    u64 lba = offset / g_bps;
+    usize skip = (usize)(offset % g_bps);
+    u32 sectors = (u32)((skip + size + g_bps - 1) / g_bps);
+    if (!sectors || sectors > 32)
+        return false;
+    if (skip) {
+        if (!device_read(lba, 1, g_io)) return false;
+        usize first = g_bps - skip;
+        if (first > size) first = size;
+        memcpy(g_io + skip, src, first);
+        if (!device_write(lba, 1, g_io)) return false;
+        src += first; size -= first; ++lba; --sectors;
+    }
+    while (size >= g_bps) {
+        if (!device_write(lba, 1, src)) return false;
+        src += g_bps; size -= g_bps; ++lba; --sectors;
+    }
+    if (size) {
+        if (!device_read(lba, 1, g_io)) return false;
+        memcpy(g_io, src, size);
+        if (!device_write(lba, 1, g_io)) return false;
+    }
     return true;
 }
 
@@ -367,17 +418,19 @@ static int enumerate(u64* recnos, char (*names)[64], u64* sizes, int max)
     return count;
 }
 
-bool NtfsInit()
+// Common mount/parse routine.  When useBd is true, reads go through the
+// unified block device layer at (bd, partLba); otherwise the legacy single
+// ATA disk path is used.
+static bool ntfs_parse(bool useBd, int bd, u64 partLba)
 {
     g_ready = false;
+    g_useBd = useBd; g_bd = bd; g_partLba = partLba;
     u8 bootsector[512];
-    bool readOk = AtaReadSectors(0, 1, bootsector);
-    serial_printf("NTFS: LBA0 read=%d sig=%02X%02X%02X%02X '%c%c%c%c'\n", (u32)readOk,
-                  bootsector[0], bootsector[1], bootsector[2], bootsector[3],
-                  bootsector[0] ? bootsector[0] : '?', bootsector[1] ? bootsector[1] : '?',
-                  bootsector[2] ? bootsector[2] : '?', bootsector[3] ? bootsector[3] : '?');
+    bool readOk = useBd ? BdRead(bd, partLba, 1, bootsector)
+                        : AtaReadSectors(0, 1, bootsector);
     if (!readOk || memcmp(bootsector + 3, "NTFS", 4)) {
-        serial_printf("NTFS: no NTFS signature\n");
+        serial_printf("NTFS: no NTFS signature (useBd=%d bd=%d lba=%llu)\n",
+                      useBd ? 1 : 0, bd, (unsigned long long)partLba);
         return false;
     }
     g_bps = rd16(bootsector + 11);
@@ -391,8 +444,9 @@ bool NtfsInit()
     g_mftRec = cpr < 0 ? (u32)(1 << -cpr) : (u32)cpr * g_cluster;
     g_idxRec = cpi < 0 ? (u32)(1 << -cpi) : (u32)cpi * g_cluster;
     g_serial = rd64(bootsector + 0x48);
-    if (g_mftRec > sizeof(g_record)) {
-        serial_printf("NTFS: record too large\n");
+    if (g_mftRec > sizeof(g_record) || !g_bps || !g_cluster) {
+        serial_printf("NTFS: bad geometry bps=%u cluster=%u mft=%u\n",
+                      (u32)g_bps, g_cluster, g_mftRec);
         return false;
     }
 
@@ -409,10 +463,16 @@ bool NtfsInit()
     }
     g_mftRunCount = decode_runs(data.bytes, rd16(data.bytes + 32), g_mftRuns, 32);
     g_ready = g_mftRunCount > 0;
-    serial_printf("NTFS: ready bps=%u spc=%u mft=%u runs=%d vol=%lluMB\n",
-                  (u32)g_bps, g_spc, g_mftRec, g_mftRunCount,
+    serial_printf("NTFS: ready bd=%d lba=%llu bps=%u spc=%u mft=%u runs=%d vol=%lluMB\n",
+                  bd, (unsigned long long)partLba, (u32)g_bps, g_spc, g_mftRec,
+                  g_mftRunCount,
                   (unsigned long long)(g_totalSectors * g_bps / (1024 * 1024)));
     return g_ready;
+}
+
+bool NtfsInit()
+{
+    return ntfs_parse(false, 0, 0);
 }
 
 bool NtfsReady() { return g_ready; }
@@ -503,4 +563,112 @@ usize NtfsFileSize(const char* name)
         if (name_eq_ci(names[i], name))
             return (usize)sizes[i];
     return 0;
+}
+
+// ---- Volume-aware API --------------------------------------------------------
+
+bool NtfsMount(int bd, u64 partLba)
+{
+    return ntfs_parse(true, bd, partLba);
+}
+
+bool NtfsVReady() { return g_ready && g_useBd; }
+
+int NtfsVList(char (*names)[64], u64* sizes, int max)
+{
+    if (!NtfsVReady()) return 0;
+    u64 recnos[128];
+    return enumerate(recnos, names, sizes, max > 128 ? 128 : max);
+}
+
+usize NtfsVReadFile(const char* name, void* out, usize cap)
+{
+    if (!NtfsVReady() || !name) return 0;
+    u64 recnos[32]; char names[32][64]; u64 sizes[32];
+    int n = enumerate(recnos, names, sizes, 32);
+    for (int i = 0; i < n; ++i) {
+        if (!name_eq_ci(names[i], name)) continue;
+        if (!read_mft(recnos[i], g_record)) return 0;
+        AttrRef data;
+        if (!find_attr(g_record, 0x80, &data)) return 0;
+        usize got = 0;
+        if (!attr_data(g_record, data, (u8*)out, cap, &got)) return 0;
+        return got;
+    }
+    return 0;
+}
+
+usize NtfsVFileSize(const char* name)
+{
+    if (!NtfsVReady() || !name) return 0;
+    u64 recnos[32]; char names[32][64]; u64 sizes[32];
+    int n = enumerate(recnos, names, sizes, 32);
+    for (int i = 0; i < n; ++i)
+        if (name_eq_ci(names[i], name)) return (usize)sizes[i];
+    return 0;
+}
+
+// In-place overwrite: write new bytes into a non-resident file's existing
+// allocated clusters.  The write is capped by the allocation implied by the
+// run list (clusters * cluster size); the $DATA valid-size in the MFT is left
+// unchanged, so this is a same-size (or shorter) content replacement.
+bool NtfsVWriteFile(const char* name, const void* srcbuf, u32 size)
+{
+    if (!NtfsVReady() || !name || !srcbuf || !size) return false;
+    u64 recnos[32];
+    char names[32][64];
+    u64 sizes[32];
+    int n = enumerate(recnos, names, sizes, 32);
+    int found = -1;
+    for (int i = 0; i < n; ++i)
+        if (name_eq_ci(names[i], name)) { found = i; break; }
+    if (found < 0) return false;
+
+    if (!read_mft(recnos[found], g_record)) return false;
+    AttrRef dataAttr;
+    if (!find_attr(g_record, 0x80, &dataAttr)) return false;
+
+    if (!dataAttr.nonres) {
+        // Resident file: data lives inside the MFT record.  Not supported for
+        // in-place overwrite here (would require rewriting the whole record).
+        serial_printf("NTFS: write refused: '%s' is resident\n", name);
+        return false;
+    }
+
+    // Decode the allocation runlist and compute total allocated bytes.
+    Run runs[32];
+    int nr = decode_runs(dataAttr.bytes, rd16(dataAttr.bytes + 32), runs, 32);
+    u64 allocBytes = 0;
+    for (int i = 0; i < nr; ++i) {
+        if (runs[i].lcn == ~0ULL) continue;  // sparse hole
+        allocBytes += runs[i].count * (u64)g_cluster;
+    }
+    if ((u64)size > allocBytes) {
+        serial_printf("NTFS: write too large %u > %llu allocated\n",
+                      size, (unsigned long long)allocBytes);
+        return false;
+    }
+
+    // Overwrite the physical clusters described by the runlist.
+    const u8* src = (const u8*)srcbuf;
+    u32 remaining = size;
+    for (int i = 0; i < n && remaining; ++i) {
+        u64 bytes = runs[i].count * (u64)g_cluster;
+        if (runs[i].lcn == ~0ULL) {
+            // Sparse run: can't place real data here without allocating.
+            // Skip it (zero-fill semantics not applicable for overwrite).
+            continue;
+        }
+        u64 devOff = runs[i].lcn * (u64)g_cluster;  // relative to partition
+        u32 take = (u32)(bytes < remaining ? bytes : remaining);
+        if (!write_bytes(devOff, src, take)) {
+            serial_printf("NTFS: write_bytes failed at run %d lcn=%llu\n",
+                          i, (unsigned long long)runs[i].lcn);
+            return false;
+        }
+        src += take; remaining -= take;
+    }
+    serial_printf("NTFS: wrote '%s' %u bytes in-place across %d runs\n",
+                  name, size, nr);
+    return remaining == 0;
 }

@@ -448,7 +448,7 @@ int PeRunFile(const char* path)
         ShellPrint("run: '%s' not found or empty\n", path);
         return -1;
     }
-    if (fileSize > 192 * 1024 * 1024) {
+    if (fileSize > 512 * 1024 * 1024) {
         ShellPrint("run: '%s' is too large (%u bytes)\n", path, (u32)fileSize);
         return -1;
     }

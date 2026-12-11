@@ -29,6 +29,9 @@ Task* CurrentTask();
 int  CurrentTaskIndex();
 int  TaskCount();
 Task* TaskAt(int index);
+// Mark a task dead so the scheduler no longer runs it.  Returns false for an
+// invalid id, a dead task, or an attempt to terminate the current task.
+bool TaskTerminate(u64 id);
 // Cooperatively yield until `t` finishes or the yield budget is exhausted.
 // maxYields == 0 means wait indefinitely.
 bool TaskWait(Task* t, u32 maxYields = 0);

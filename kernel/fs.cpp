@@ -3,6 +3,7 @@
 #include "bootfs.h"
 #include "exfat.h"
 #include "ramfs.h"
+#include "volume.h"
 #include "format.h"
 
 // ---------------------------------------------------------------------------
@@ -28,6 +29,8 @@ static const char* fs_basename(const char* name)
             base = q + 1;
     return base;
 }
+
+static char fs_drive_of(const char* name);   // forward declaration (defined below)
 
 static bool fs_is_ram_path(const char* name)
 {
@@ -84,6 +87,15 @@ usize FsFileSize(const char* name)
 usize FsReadFile(const char* name, void* out, usize cap)
 {
     if (!name || !out) return 0;
+    // Drive-qualified paths (X:\...) route through the volume manager, which
+    // supports every detected filesystem: FAT32, NTFS, ISO9660, ReFS, RAM,
+    // and FAT12 floppy.  This makes real disk I/O available to NVP programs
+    // via the existing read_file ABI without any layout change.
+    char d = fs_drive_of(name);
+    if (d) {
+        const Volume* v = VolByLetter(d);
+        if (v) return VolRead(d, name, out, cap);
+    }
     const char* base = fs_basename(name);
     if (fs_is_ram_path(name))
         return RamFsRead(base, out, cap > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)cap);
@@ -162,4 +174,73 @@ void FsList(char* out, usize cap)
 
     delete[] sizes;
     delete[] names;
+}
+
+// ---------------------------------------------------------------------------
+// Real write support + drive enumeration (volume manager)
+// ---------------------------------------------------------------------------
+static char fs_drive_of(const char* name)
+{
+    if (!name || !*name) return 0;
+    const char* p = name;
+    if (strncmp(p, "\\\\?\\", 4) == 0 || strncmp(p, "\\??\\", 4) == 0) p += 4;
+    // A drive letter is only valid when followed by ':'; a bare filename like
+    // "DISKIO.NVP" must NOT be mistaken for drive D:.
+    if (p[0] && p[1] == ':') return p[0];
+    return 0;
+}
+
+bool FsWriteFile(const char* name, const void* data, u32 size)
+{
+    char d = fs_drive_of(name);
+    if (d) {
+        const Volume* v = VolByLetter(d);
+        if (v && v->writable) return VolWrite(d, name, data, size);
+    }
+    // Bare name defaults to the writable RAM drive.
+    return RamFsWrite(name, data, size, false);
+}
+
+bool FsDelete(const char* name)
+{
+    char d = fs_drive_of(name);
+    if (d) {
+        const Volume* v = VolByLetter(d);
+        if (v && v->writable) return VolDelete(d, name);
+    }
+    return RamFsDelete(name);
+}
+
+bool FsCreateDir(const char* name)
+{
+    char d = fs_drive_of(name);
+    if (d) {
+        const Volume* v = VolByLetter(d);
+        if (v && v->writable) return VolCreateDir(d, name);
+    }
+    return RamFsCreateDir(name);
+}
+
+usize FsFileSizeV(const char* name)
+{
+    char d = fs_drive_of(name);
+    if (d) {
+        const Volume* v = VolByLetter(d);
+        if (v) return VolFileSize(d, name);
+    }
+    return FsFileSize(name);
+}
+
+int FsListDrives(char* letters, u8* types, char (*models)[48], int max)
+{
+    int n = VolCount();
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        const Volume* v = VolInfo(i);
+        letters[i] = v->driveLetter;
+        types[i] = v->fsType;
+        strncpy(models[i], v->model, 47);
+        models[i][47] = 0;
+    }
+    return n;
 }

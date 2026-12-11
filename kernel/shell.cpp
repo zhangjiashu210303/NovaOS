@@ -2,9 +2,12 @@
 #include "gpu.h"
 #include "gpu_drv.h"
 #include "fs.h"
+#include "volume.h"
+#include "fat32.h"
 #include "keyboard.h"
 #include "mouse.h"
 #include "tasking.h"
+#include "taskmgr.h"
 #include "heap.h"
 #include "ntfs.h"
 #include "pe.h"
@@ -131,9 +134,15 @@ static void cmd_help()
     emit("Commands:\n"
          "  help          this list\n"
          "  ls            list files (NTFS or boot ESP)\n"
-         "  cat <file>    print a file\n"
+         "  cat <file>    print a file (cat C:\\FILE.TXT reads a drive)\n"
+         "  dir <drv>:    list a drive's root (e.g. dir C:)\n"
+         "  disks         list all drives (FAT32/NTFS/ReFS/exFAT/CD/floppy)\n"
+         "  wtest <path>  write+readback test on a drive (e.g. D:\\test.txt)\n"
+         "  ntfswtest <drive>:\\<file>  in-place overwrite test (NTFS cluster write)\n"
+         "  format <drv>  format a drive as FAT32 (destructive, e.g. format D:)\n"
          "  ntfsinfo      file system information\n"
          "  sysinfo       CPU / memory / GPU / audio\n"
+         "  taskmgr       task manager (process table); /g GUI; /k <pid> end task\n"
          "  cpu           CPUID topology and L1/L2/L3 cache hierarchy\n"
          "  smp           multi-core status / parallel benchmark\n"
          "  crashtest     run five faulty NVP programs, prove isolation\n"
@@ -378,11 +387,124 @@ static void run_command(const char* line)
         emit(out);
     } else if (strcmp(cmd, "cat") == 0) {
         char out[4096];
-        usize n = FsReadFile(arg, out, sizeof(out));
+        usize n = 0;
+        if (arg && arg[0] && arg[1] == ':' && VolByLetter(arg[0]))
+            n = VolRead(arg[0], arg, out, sizeof(out));
+        else
+            n = FsReadFile(arg, out, sizeof(out));
         if (n)
             emit(out);
         else
             ShellPrint("cat: cannot read '%s'\n", arg);
+    } else if (strcmp(cmd, "dir") == 0) {
+        // List a drive's root via the volume manager: "dir C:" or "dir C:\".
+        if (!arg || !arg[0] || arg[1] != ':') {
+            ShellPrint("usage: dir <letter>:   e.g. dir C:\n");
+        } else {
+            const Volume* v = VolByLetter(arg[0]);
+            if (!v) ShellPrint("dir: no such drive %c:\n", arg[0]);
+            else {
+                char names[64][64]; u64 sizes[64]; u8 dirs[64];
+                int n = VolList(arg[0], names, sizes, dirs, 64);
+                ShellPrint("Volume %c: (%s), %d entries\n", arg[0],
+                           v->fsType == FS_FAT32 ? "FAT32" :
+                           v->fsType == FS_FLOPPY ? "FAT12" :
+                           v->fsType == FS_NTFS ? "NTFS" :
+                           v->fsType == FS_ISO9660 ? "ISO9660" :
+                           v->fsType == FS_REFS ? "ReFS" :
+                           v->fsType == FS_EXFAT ? "exFAT" :
+                           v->fsType == FS_RAM ? "RAM" :
+                           v->fsType == FS_BOOTFS ? "ESP" : "FS", n);
+                for (int i = 0; i < n; ++i)
+                    ShellPrint("  %s%s  %u\n", dirs[i] ? "  <DIR> " : "        ",
+                               names[i], (u32)sizes[i]);
+            }
+        }
+    } else if (strcmp(cmd, "disks") == 0) {
+        char letters[32]; u8 types[32]; char models[32][48];
+        int n = FsListDrives(letters, types, models, 32);
+        ShellPrint("Drives detected: %d\n", n);
+        ShellPrint("  Drv  Filesystem   Writable  Device\n");
+        const char* fsn[] = {"?", "FAT32", "NTFS", "ReFS", "exFAT", "ISO9660", "FAT12", "ESP", "RAM"};
+        for (int i = 0; i < n; ++i) {
+            const Volume* v = VolInfo(i);
+            const char* fs = (types[i] < 9) ? fsn[types[i]] : "?";
+            ShellPrint("  %c:   %-10s  %-8s  %s\n", letters[i], fs,
+                       v->writable ? "yes" : "no", models[i]);
+        }
+        if (!n) ShellPrint("  (no storage devices detected)\n");
+    } else if (strcmp(cmd, "wtest") == 0) {
+        if (!arg || !*arg) {
+            ShellPrint("usage: wtest <path>   e.g. wtest N:\\hello.txt\n");
+        } else {
+            const char* payload = "NovaOS real disk write/readback OK\n";
+            u32 len = (u32)strlen(payload);
+            bool ok = FsWriteFile(arg, payload, len);
+            ShellPrint("wtest: write '%s' -> %s\n", arg, ok ? "OK" : "FAILED");
+            if (ok) {
+                char buf[256];
+                memset(buf, 0, sizeof(buf));
+                usize got = FsFileSizeV(arg);
+                usize rd = VolRead(arg[0], arg, buf, sizeof(buf) - 1);
+                buf[rd < sizeof(buf) ? rd : sizeof(buf) - 1] = 0;
+                ShellPrint("wtest: size=%u readback=%u bytes: %s\n",
+                           (u32)got, (u32)rd, rd ? buf : "(empty)");
+                ShellPrint("wtest: %s\n", (rd == len && memcmp(buf, payload, len) == 0)
+                           ? "PASS (readback matches)" : "FAIL (mismatch)");
+            }
+        }
+    } else if (strcmp(cmd, "ntfswtest") == 0) {
+        // In-place overwrite of an existing (non-resident) file on any volume,
+        // used to prove real NTFS cluster writes.  Usage: ntfswtest E:\WRITETEST.TXT
+        if (!arg || !arg[0] || arg[1] != ':') {
+            ShellPrint("usage: ntfswtest <letter>:\\<existing-file>\n");
+        } else {
+            const char* payload =
+                "NovaOS REAL NTFS CLUSTER WRITE - this content was written "
+                "in-place into already-allocated MFT data runs by NovaOS and "
+                "can be verified from Linux ntfs-3g. 0123456789 END\n";
+            u32 len = (u32)strlen(payload);
+            bool ok = VolWrite(arg[0], arg, payload, len);
+            ShellPrint("ntfswtest: overwrite '%s' -> %s (%u bytes)\n",
+                       arg, ok ? "OK" : "FAILED", len);
+            if (ok) {
+                char buf[512];
+                memset(buf, 0, sizeof(buf));
+                usize rd = VolRead(arg[0], arg, buf, sizeof(buf) - 1);
+                buf[rd < sizeof(buf) ? rd : sizeof(buf) - 1] = 0;
+                // In-place overwrite keeps the MFT valid-size (original file
+                // was larger), so compare only the bytes we wrote.
+                bool match = (rd >= len && memcmp(buf, payload, len) == 0);
+                ShellPrint("ntfswtest: readback=%u bytes (wrote %u) %s\n", (u32)rd, len,
+                           match ? "PASS (NTFS write verified)" : "FAIL (mismatch)");
+            }
+        }
+    } else if (strcmp(cmd, "refsinfo") == 0) {
+        if (!arg || !arg[0] || arg[1] != ':') {
+            ShellPrint("usage: refsinfo <letter>:   e.g. refsinfo R:\n");
+        } else {
+            const Volume* v = VolByLetter(arg[0]);
+            if (!v || v->fsType != FS_REFS)
+                ShellPrint("refsinfo: %c: is not a ReFS volume\n", arg[0]);
+            else {
+                char info[1024];
+                RefsInfo(&v->refs, info, sizeof(info));
+                emit(info);
+            }
+        }
+    } else if (strcmp(cmd, "format") == 0) {
+        if (!arg || !*arg || arg[1] != ':') {
+            ShellPrint("usage: format <letter>:   e.g. format D:\n");
+        } else {
+            const Volume* v = VolByLetter(arg[0]);
+            if (!v) ShellPrint("format: no such drive %c:\n", arg[0]);
+            else if (v->bd < 0) ShellPrint("format: %c: is a virtual drive\n", arg[0]);
+            else {
+                ShellPrint("format: formatting %c: as FAT32 (destructive)...\n", arg[0]);
+                bool ok = Fat32Format(v->bd);
+                ShellPrint("format: %s\n", ok ? "done" : "FAILED");
+            }
+        }
     } else if (strcmp(cmd, "ntfsinfo") == 0) {
         char out[1024];
         if (NtfsReady())
@@ -542,6 +664,29 @@ static void run_command(const char* line)
         char out[1024];
         SchedulerDump(out, sizeof(out));
         emit(out);
+    } else if (strcmp(cmd, "taskmgr") == 0) {
+        if (arg && strcmp(arg, "/g") == 0) {
+            // The shell repaints the desktop every frame, so a one-shot GPU
+            // window would be overwritten.  Render the manager panel into the
+            // terminal instead (visible and stable); TaskMgrGui remains for
+            // future window-manager integration.
+            char out[2048];
+            TaskMgrReport(out, sizeof(out));
+            emit(out);
+        } else if (arg && strncmp(arg, "/k", 2) == 0) {
+            const char* p = arg + 2;
+            while (*p == ' ') ++p;
+            u64 id = 0;
+            while (*p >= '0' && *p <= '9') { id = id * 10 + (u64)(*p - '0'); ++p; }
+            if (!id) ShellPrint("taskmgr: usage: taskmgr /k <pid>\n");
+            else ShellPrint("taskmgr: terminate pid=%llu -> %s\n",
+                            (unsigned long long)id,
+                            TaskTerminate(id) ? "OK" : "FAILED");
+        } else {
+            char out[2048];
+            TaskMgrReport(out, sizeof(out));
+            emit(out);
+        }
     } else if (strcmp(cmd, "beep") == 0) {
         u32 hz = 440;
         if (arg[0]) {

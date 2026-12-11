@@ -1,0 +1,11 @@
+[package]
+name = "nvp-sys"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2

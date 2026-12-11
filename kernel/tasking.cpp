@@ -169,6 +169,22 @@ int CurrentTaskIndex() { return g_current; }
 int TaskCount() { return g_count; }
 Task* TaskAt(int index) { return (index >= 0 && index < g_count) ? &g_tasks[index] : nullptr; }
 
+bool TaskTerminate(u64 id)
+{
+    if (!g_ready) return false;
+    Task* cur = CurrentTask();
+    for (int i = 0; i < g_count; ++i) {
+        Task* t = &g_tasks[i];
+        if (t->id != id) continue;
+        if (!t->alive) return false;
+        if (t == cur) return false;   // a task cannot kill itself here
+        t->alive = false;
+        t->exitCode = (u32)-1;
+        return true;
+    }
+    return false;
+}
+
 void SchedulerDump(char* out, usize cap)
 {
     char line[128];

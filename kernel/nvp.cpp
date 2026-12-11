@@ -19,11 +19,30 @@
 static const u8 kNvpMagic[8] = { NVP_MAGIC_BYTES };
 
 // Largest image we are willing to map (guards against a corrupt header).
-static const u32 kNvpMaxMem = 32u * 1024u * 1024u;
+static const u32 kNvpMaxMem = 256u * 1024u * 1024u;
 
 static volatile bool g_nvpRunning = false;
 static NvpEntry g_nvpEntry = nullptr;
 static const NvpApi* g_nvpApiPtr = nullptr;
+
+// --- ABI v5: TLS + resident libraries --------------------------------------
+static const u32 FS_BASE_MSR = 0xC0000100u;
+// Blocks allocated for TLS/FS.base; restored (FS.base=0) on program exit.
+struct NvpTlsBlock { void* base; u64 fsBase; };
+static NvpTlsBlock g_nvpTls = {nullptr, 0};
+// The thread pointer for the *current* program is what FS.base points at.
+static u64 g_nvpThreadPtr = 0;
+
+// Resident library slots.  Libraries outlive a single NvpRunFile call only in
+// the sense that they stay mapped for the lifetime of the calling program;
+// they are released when that program exits (see NvpReleaseLibraries).
+struct NvpLibSlot {
+    bool   used;
+    u8*    image;    // relocated, position-independent library image
+    u32    memSize;
+    NvlExportTable* exports;  // points inside image
+};
+static NvpLibSlot g_nvpLibs[NVL_MAX_LIBS];
 
 // Entered on the program's private stack; `stack_call` cannot pass arguments.
 static void nvp_entry_thunk()
@@ -286,6 +305,10 @@ static u64 nvp_random_u64()
 
 static int nvp_argc() { return 1; }
 
+// Returns the one shared NvpApi table (used by libraries via api->lib_api).
+// g_nvpApiPtr is set to &api in NvpRunFile before any program/library code runs.
+static const void* nvp_lib_api() { return (const void*)g_nvpApiPtr; }
+
 static int nvp_argv(int index, char* out, u64 cap)
 {
     if (index != 0 || !out || cap < 2) return -1;
@@ -422,6 +445,144 @@ static int nvp_utf8_text_width(const char* s, int scale)
     return GpuUtf8TextWidth(s, scale);
 }
 
+// --- ABI v5 implementation --------------------------------------------------
+
+// x86-64 TLS variant II (matches Rust/hermit, see hermit-os/kernel tls.rs):
+//   layout  = align_up(tlsMemSize, align) padded to align
+//   block   = [ TLS image (tdata+bss), layout bytes ][ TCB: 3 pointers, 24 B ]
+//   FS.base = block + layout   (the thread pointer)
+//   [FS.base+0] = FS.base  (thread_ptr = self), [+8]=dtv=0, [+16]=tcb_data=0
+// A TLS variable at ELF TLS offset X lives at FS.base - layout + X, i.e. at a
+// negative offset from FS.base -- exactly the `mov %fs:0 -> reg; reg-0x78`
+// access pattern emitted by rustc for `thread_local!`.
+int NvpSetTls(const void* tlsImage, u32 fileSize, u32 memSize, u32 align)
+{
+    if (!memSize || memSize > (16u << 20)) return -1;
+    if (!align) align = 8;
+    if ((align & (align - 1)) != 0) return -2;   // power of two
+    // layout = round_up(memSize, align)
+    u64 layout = ((u64)memSize + align - 1) & ~((u64)align - 1);
+    const u64 tcbSize = 24;                        // 3 u64 pointers
+    u64 total = layout + tcbSize;
+    void* block = kmalloc((usize)total, 16);
+    if (!block) return -3;
+    u8* b = (u8*)block;
+    // .tdata initialization image, then .tbss zeroed.
+    if (fileSize)
+        memcpy(b, tlsImage, fileSize);
+    if (memSize > fileSize)
+        memset(b + fileSize, 0, memSize - fileSize);
+    if (layout > memSize)
+        memset(b + memSize, 0, (usize)(layout - memSize));
+    // TCB at b + layout.
+    u64 tp = (u64)(usize)(b + layout);
+    u64* tcb = (u64*)tp;
+    // unaligned-safe writes (layout is a multiple of align>=8, so tp is aligned
+    // when align>=8; keep it simple with byte stores anyway).
+    memcpy(tcb + 0, &tp, 8);
+    u64 zero = 0;
+    memcpy(tcb + 1, &zero, 8);
+    memcpy(tcb + 2, &zero, 8);
+    // Free any previous block, then publish and program FS.base.
+    if (g_nvpTls.base)
+        kfree(g_nvpTls.base);
+    g_nvpTls.base = block;
+    g_nvpTls.fsBase = tp;
+    g_nvpThreadPtr = tp;
+    write_msr(FS_BASE_MSR, tp);
+    return 0;
+}
+
+bool NvlIsImage(const void* data, usize size)
+{
+    if (!data || size < 8) return false;
+    const u8* p = (const u8*)data;
+    return p[0]=='N' && p[1]=='V' && p[2]=='O' && p[3]=='S' &&
+           p[4]=='L' && p[5]=='I' && p[6]=='B' && p[7]==0x01;
+}
+
+// Load an NVL library: same flat-image + RELATIVE relocation model as NVP,
+// but the image stays resident and exposes an export table.
+static int nvp_load_lib(const char* path)
+{
+    if (!path || !*path || !FsReady()) return -1;
+    usize fsize = FsFileSize(path);
+    if (fsize < sizeof(NvpHeader)) return -2;
+    u8* file = (u8*)kmalloc(fsize, 16);
+    if (!file) return -3;
+    if (FsReadFile(path, file, fsize) < sizeof(NvpHeader)) { kfree(file); return -4; }
+    NvpHeader h;
+    memcpy(&h, file, sizeof(h));
+    if (!NvlIsImage(h.magic, sizeof(h.magic)) || h.headerSize != NVP_HEADER_SIZE ||
+        h.abiVersion < 1 || h.abiVersion > NVP_ABI_VERSION ||
+        h.imageSize > fsize - NVP_HEADER_SIZE || !h.memSize ||
+        h.memSize < h.imageSize || h.memSize > kNvpMaxMem) {
+        kfree(file); return -5;
+    }
+    int slot = -1;
+    for (int i = 0; i < (int)NVL_MAX_LIBS; ++i)
+        if (!g_nvpLibs[i].used) { slot = i; break; }
+    if (slot < 0) { kfree(file); return -6; }
+
+    u8* img = (u8*)kmalloc(h.memSize, 16);
+    if (!img) { kfree(file); return -7; }
+    memset(img, 0, h.memSize);
+    memcpy(img, file + NVP_HEADER_SIZE, h.imageSize);
+    // RELATIVE relocations: count/offset packed in reserved, exactly like NVP.
+    u32 relocCount = (u32)(h.reserved >> 32);
+    u32 relocOff = (u32)(h.reserved & 0xFFFFFFFFu);
+    u64 base = (u64)(usize)img;
+    if (relocCount) {
+        u64 need = (u64)relocOff + (u64)relocCount * 4u;
+        if (relocOff < (u64)NVP_HEADER_SIZE + h.imageSize || need > (u64)fsize) {
+            kfree(img); kfree(file); return -8;
+        }
+        for (u32 i = 0; i < relocCount; ++i) {
+            u32 off = 0; memcpy(&off, file + relocOff + (usize)i * 4u, 4);
+            if ((u64)off + 8u > h.memSize) { kfree(img); kfree(file); return -9; }
+            u64 v = 0; memcpy(&v, img + off, 8); v += base; memcpy(img + off, &v, 8);
+        }
+    }
+    // Locate the export table at entryOff (mknvl writes it there).
+    NvlExportTable* ex = (NvlExportTable*)(void*)(img + h.entryOff);
+    if (ex->magic != NVL_EXPORT_MAGIC || ex->count > 4096) {
+        kfree(img); kfree(file); return -10;
+    }
+    kfree(file);
+    g_nvpLibs[slot].used = true;
+    g_nvpLibs[slot].image = img;
+    g_nvpLibs[slot].memSize = h.memSize;
+    g_nvpLibs[slot].exports = ex;
+    return slot + 1;   // handle (>0)
+}
+
+static void* nvp_get_export(int handle, const char* name)
+{
+    if (handle <= 0 || handle > (int)NVL_MAX_LIBS || !name) return nullptr;
+    NvpLibSlot& s = g_nvpLibs[handle - 1];
+    if (!s.used || !s.exports) return nullptr;
+    NvlExportTable* ex = s.exports;
+    const char* names = (const char*)(s.image + ex->nameBlobOff);
+    for (u32 i = 0; i < ex->count; ++i) {
+        const char* n = names + ex->entries[i].nameOff;
+        if (strcmp(n, name) == 0)
+            return (void*)(s.image + ex->entries[i].funcOff);
+    }
+    return nullptr;
+}
+
+static void NvpReleaseLibraries()
+{
+    for (int i = 0; i < (int)NVL_MAX_LIBS; ++i) {
+        if (g_nvpLibs[i].used) {
+            if (g_nvpLibs[i].image) kfree(g_nvpLibs[i].image);
+            g_nvpLibs[i].used = false;
+            g_nvpLibs[i].image = nullptr;
+            g_nvpLibs[i].exports = nullptr;
+        }
+    }
+}
+
 bool NvpHandleFault(InterruptRegs* regs)
 {
     if (!g_nvpRunning || !regs)
@@ -441,6 +602,22 @@ bool NvpHandleFault(InterruptRegs* regs)
 
     g_nvpExit = -(int)(0x100 + (g_nvpFaultVec & 0xFF));
     serial_printf("NVP: fault '%s' %s\n", g_nvpName, g_nvpFault);
+
+    // Diagnostic: dump the user stack top so a symbolizer can map the return
+    // addresses and show the call chain that led to the fault.  Only active for
+    // program faults; harmless otherwise.
+    if (regs->rsp) {
+        u64* sp = (u64*)(usize)regs->rsp;
+        serial_printf("NVP: fault stack (rsp=%p):", (void*)(usize)regs->rsp);
+        for (int i = 0; i < 24; ++i)
+            serial_printf(" %p", (void*)sp[i]);
+        serial_printf("\n");
+        // Also print the image-relative offsets assuming the current base.
+        serial_printf("NVP: fault regs rdi=%p rsi=%p r10=%p r15=%p rbp=%p\n",
+                      (void*)(usize)regs->rdi, (void*)(usize)regs->rsi,
+                      (void*)(usize)regs->r10, (void*)(usize)regs->r15,
+                      (void*)(usize)regs->rbp);
+    }
 
     // Exception gates clear IF; pe_longjmp only restores GP registers.
     cpu_sti();
@@ -490,17 +667,26 @@ int NvpRunFile(const char* path)
             ShellPrint("nvp: '%s' has a bad NVP signature\n", path);
         return -5;
     }
-    if (h.headerSize != NVP_HEADER_SIZE || h.abiVersion < 1 ||
-        h.abiVersion > NVP_ABI_VERSION) {
+    if ((h.headerSize != NVP_HEADER_SIZE && h.headerSize != NVP_HEADER_SIZE_V5) ||
+        h.abiVersion < 1 || h.abiVersion > NVP_ABI_VERSION) {
         kfree(file);
         ShellPrint("nvp: unsupported header (hdr=%u abi=%u)\n",
                    h.headerSize, h.abiVersion);
         return -6;
     }
-    if (h.imageSize > got - NVP_HEADER_SIZE) {
+    // ABI v5 with the extended header may describe a PT_TLS image.  We read
+    // the descriptor now and set up FS.base after the image is mapped+relocated.
+    u32 tlsOff = 0, tlsFileSize = 0, tlsMemSize = 0, tlsAlign = 0;
+    if (h.headerSize == NVP_HEADER_SIZE_V5 && h.abiVersion >= 5 && got >= NVP_HEADER_SIZE_V5) {
+        NvpHeaderV5 h5;
+        memcpy(&h5, file, sizeof(h5));
+        tlsOff = h5.tlsOff; tlsFileSize = h5.tlsFileSize;
+        tlsMemSize = h5.tlsMemSize; tlsAlign = h5.tlsAlign;
+    }
+    if (h.imageSize > got - h.headerSize) {
         kfree(file);
         ShellPrint("nvp: truncated image (%u > %u available)\n",
-                   h.imageSize, (u32)(got - NVP_HEADER_SIZE));
+                   h.imageSize, (u32)(got - h.headerSize));
         return -7;
     }
     if (h.memSize < h.imageSize || h.memSize > kNvpMaxMem || !h.memSize) {
@@ -537,7 +723,7 @@ int NvpRunFile(const char* path)
     if (fixedBase) {
         img = (u8*)(usize)fixedBase;
         memset(img, 0, h.memSize);
-        memcpy(img, file + NVP_HEADER_SIZE, h.imageSize);
+        memcpy(img, file + h.headerSize, h.imageSize);
     } else {
         img = (u8*)kmalloc(h.memSize, 16);
         if (!img) {
@@ -546,7 +732,7 @@ int NvpRunFile(const char* path)
             return -10;
         }
         memset(img, 0, h.memSize);
-        memcpy(img, file + NVP_HEADER_SIZE, h.imageSize);
+        memcpy(img, file + h.headerSize, h.imageSize);
     }
 
     // NVP relocations: a u32 image offset per entry, with the load base added
@@ -557,7 +743,7 @@ int NvpRunFile(const char* path)
         u32 relocOff = (u32)(h.reserved & 0xFFFFFFFFu);
         if (relocCount) {
             u64 need = (u64)relocOff + (u64)relocCount * 4u;
-            if (relocOff < (u64)NVP_HEADER_SIZE + h.imageSize || need > (u64)got) {
+            if (relocOff < (u64)h.headerSize + h.imageSize || need > (u64)got) {
                 kfree(file);
                 ShellPrint("nvp: bad relocation table (off=%u count=%u)\n",
                            relocOff, relocCount);
@@ -578,6 +764,17 @@ int NvpRunFile(const char* path)
                 memcpy(img + off, &v, 8);
             }
         }
+    }
+
+    // ABI v5: initialize the thread-local storage block and FS.base before any
+    // program code runs, so Rust `thread_local!` accesses don't fault.  tlsOff
+    // is an offset into the *relocated in-memory image* (link vaddr with base
+    // anchoring at 0), so absolute pointers baked into .tdata are already fixed
+    // up.  Copying from the raw file instead would leave link-time addresses.
+    if (tlsMemSize && tlsAlign && (u64)tlsOff + tlsFileSize <= (u64)h.memSize) {
+        int trc = NvpSetTls(img + tlsOff, tlsFileSize, tlsMemSize, tlsAlign);
+        if (trc < 0)
+            ShellPrint("nvp: warning: TLS setup failed (%d); thread_local! may fault\n", trc);
     }
     kfree(file);
 
@@ -656,6 +853,12 @@ int NvpRunFile(const char* path)
     api.argv        = nvp_argv;
     api.env_get     = nvp_env_get;
 
+    // --- ABI v5 -------------------------------------------------------------
+    api.set_tls     = NvpSetTls;
+    api.load_lib    = nvp_load_lib;
+    api.get_export  = nvp_get_export;
+    api.lib_api     = nvp_lib_api;  // same service table for libraries
+
     NvpEntry entry = (NvpEntry)(void*)(img + h.entryOff);
     ShellPrint("nvp: '%s' image=%u B mem=%u B entry=+0x%x relocs=%u base=%p\n",
                g_nvpName, h.imageSize, h.memSize, h.entryOff, relocCount,
@@ -692,6 +895,14 @@ int NvpRunFile(const char* path)
             entry(&api);
     }
     g_nvpRunning = false;
+
+    // ABI v5: restore FS.base and release the program's TLS block + libraries.
+    write_msr(FS_BASE_MSR, 0);
+    if (g_nvpTls.base) { kfree(g_nvpTls.base); g_nvpTls.base = nullptr; }
+    g_nvpTls.fsBase = 0;
+    g_nvpThreadPtr = 0;
+    NvpReleaseLibraries();
+    g_nvpApiPtr = nullptr;
 
     PagingSetPresent(0, 2ULL << 20, true);
     if (stackBase) {

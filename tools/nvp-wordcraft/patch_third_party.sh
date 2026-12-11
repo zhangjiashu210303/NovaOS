@@ -215,4 +215,35 @@ print("  rustls-platform-verifier: hermit backend added")
 PY
 fi
 
+# ---------------------------------------------------------------------------
+# 6) ring: compile the pregenerated x86_64 ELF assembly for hermit.  Without
+#    this, rustls pulls in ring but its asm symbols stay undefined at link.
+# ---------------------------------------------------------------------------
+RING="$REG/ring-0.17.14"
+if [ -f "$RING/build.rs" ] && ! grep -q 'force-include every pregenerated' "$RING/build.rs"; then
+  python3 - "$RING" <<'PY'
+import sys
+p=sys.argv[1]+"/build.rs"; s=open(p).read()
+s=s.replace('const LINUX_ABI: &[&str] = &[\n',
+            'const LINUX_ABI: &[&str] = &[\n    "hermit", // NVP: reuse the ELF x86_64 assembly backend\n',1)
+old='    let core_srcs = sources_for_arch(&target.arch)'
+new='''    // NVP/hermit: force-include every pregenerated x86_64 ELF assembly file.
+    let asm_srcs: Vec<PathBuf> = if target.arch == X86_64 {
+        let mut forced: Vec<PathBuf> = std::fs::read_dir(generated_dir)
+            .ok().into_iter().flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().and_then(|n| n.to_str())
+                .map_or(false, |n| n.ends_with("-elf.S") && n.contains("x86_64")))
+            .collect();
+        forced.sort();
+        if !forced.is_empty() { forced } else { asm_srcs }
+    } else { asm_srcs };
+
+    let core_srcs = sources_for_arch(&target.arch)'''
+s=s.replace(old,new,1)
+open(p,'w').write(s)
+print("  ring: forced pregenerated x86_64 ELF asm for hermit")
+PY
+fi
+
 echo "all third-party patches applied."

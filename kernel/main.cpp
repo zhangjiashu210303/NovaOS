@@ -12,6 +12,7 @@
 #include "ntfs.h"
 #include "exfat.h"
 #include "fs.h"
+#include "volume.h"
 #include "bootfs.h"
 #include "audio.h"
 #include "keyboard.h"
@@ -194,6 +195,7 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".DLL") || name_ends_with(name, ".PY") ||
            name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
            name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP") ||
+           name_ends_with(name, ".NVL") ||
            name_ends_with(name, ".DOCX") || name_ends_with(name, ".DOC") ||
            name_ends_with(name, ".ODT") || name_ends_with(name, ".RTF");
 }
@@ -282,7 +284,7 @@ static void preload_one(EFI_FILE_PROTOCOL* root, const CHAR16* path,
     }
     u8* data = nullptr;
     usize size = 0;
-    if (efi_read_all(f, &data, &size, 128 * 1024 * 1024)) {
+    if (efi_read_all(f, &data, &size, 256 * 1024 * 1024)) {
         BootFsAdd(name, data, size);
         serial_printf("BOOTFS: %s (%u bytes)\n", name, (u32)size);
         if (name_ends_with(name, "GPU.CFG") && size < sizeof(g_cfgText)) {
@@ -337,7 +339,7 @@ static void preload_dir(EFI_FILE_PROTOCOL* root, const CHAR16* dirPath)
         }
         if (!preload_wanted(name))
             continue;
-        if (fi->FileSize > 128 * 1024 * 1024)
+        if (fi->FileSize > 256 * 1024 * 1024)
             continue;
 
         CHAR16 full[256];
@@ -1050,7 +1052,7 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     // the heap pointer is 64-bit, but staying low avoids both the PCI MMIO hole
     // and the 8 GiB end of the identity map.  The range is verified against
     // PagingPhysLimit() so a 192 MiB request can never land outside it.
-    const u64 heapPages = 49152;     // 192 MiB
+    const u64 heapPages = 131072;    // 512 MiB (WordCraft NVP ~155 MiB)
     EFI_PHYSICAL_ADDRESS heapPhys = 0xFFFFFFFFULL;
     if (gBS->AllocatePages(AllocateMaxAddress, EfiLoaderData, heapPages, &heapPhys) != EFI_SUCCESS) {
         con_print("ERROR: no 192 MiB contiguous region below 4 GiB\r\n");
@@ -1082,6 +1084,10 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     AtaInit();
     NtfsInit();
     ExfatInit();
+
+    // Enumerate every block device and probe filesystems into drive letters.
+    // This builds the A:/C:/D:/Z:/N: volume table used by disks/format/wtest.
+    VolEnumerate();
 
     GpuConfig gpuCfg;
     GpuConfigDefaults(&gpuCfg);
