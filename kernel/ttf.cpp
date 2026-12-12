@@ -447,75 +447,109 @@ static bool build_outline(const TtfFace& f, u16 gid, Outline& o,
 // Scanline fill with non-zero winding into the GPU framebuffer.
 // Points are already in pixel coordinates relative to (x, baseline).
 // ---------------------------------------------------------------------------
+// Antialiased scanline fill with non-zero winding.  Points are in pixel space
+// relative to the glyph origin.  We supersample 4x vertically and keep
+// intersections at sub-pixel precision horizontally, accumulating coverage
+// per output pixel into a small alpha column buffer.  This is what makes a
+// 13px CJK ideograph legible instead of a crisp-but-gappy ink sketch: thin
+// strokes cover a fraction of a pixel and now get a proportional grey level
+// instead of vanishing at the integer cutoff.
 static void fill_outline(const Outline& o, int x0, int y0, u32 color) {
     if (!o.n) return;
-    // Find bounds.
-    int minY = 0x7fffffff, maxY = -0x7fffffff;
+    int minY = 0x7fffffff, maxY = -0x7fffffff, minX = 0x7fffffff, maxX = -0x7fffffff;
     for (int i = 0; i < o.n; ++i) {
         if (o.pts[i].y < minY) minY = o.pts[i].y;
         if (o.pts[i].y > maxY) maxY = o.pts[i].y;
+        if (o.pts[i].x < minX) minX = o.pts[i].x;
+        if (o.pts[i].x > maxX) maxX = o.pts[i].x;
     }
     int yStart = minY, yEnd = maxY;
     if (yEnd - yStart > 256) yEnd = yStart + 256;
-    // Intersection buffer: per scanline collect x crossings with winding.
-    struct Cross { int x; int dir; };
+    int colCount = maxX - minX + 4;
+    if (colCount < 1) colCount = 1;
+    if (colCount > 512) colCount = 512;
+
+    struct Cross { float x; int dir; };
     Cross* xs = (Cross*)kmalloc((usize)(o.n + 4) * sizeof(Cross), 16);
-    if (!xs) return;
+    u8* cover = (u8*)kzalloc((usize)colCount, 1);
+    if (!xs || !cover) { if (xs) kfree(xs); if (cover) kfree(cover); return; }
+
+    const float SUB[4] = { 0.125f, 0.375f, 0.625f, 0.875f };
     for (int py = yStart; py <= yEnd; ++py) {
-        int cnt = 0;
-        float sy = py + 0.5f;
-        // Walk each contour separately.  A glyph with holes (B, 8, 中, ...) has
-        // several contours; closing one contour's last point onto the *global*
-        // point 0 (the old `% o.n` behaviour) invents a long diagonal edge that
-        // wrecks the winding.  Instead close onto that contour's own first
-        // point.  Winding is still accumulated globally so holes stay holes.
-        int contourStart = 0;
-        for (int e = 0; e < o.nEnds; ++e) {
-            int contourEnd = o.ends[e];
-            for (int i = contourStart; i < contourEnd; ++i) {
-                int j = (i + 1 < contourEnd) ? (i + 1) : contourStart;
-                float y1 = o.pts[i].y, y2 = o.pts[j].y;
-                if (((y1 <= sy) && (y2 > sy)) || ((y2 <= sy) && (y1 > sy))) {
-                    float t = (sy - y1) / (y2 - y1);
-                    float xx = o.pts[i].x + t * (o.pts[j].x - o.pts[i].x);
-                    if (cnt < o.n + 4) { xs[cnt].x = (int)xx; xs[cnt].dir = (y2 > y1) ? 1 : -1; ++cnt; }
+        // Clear this row's horizontal coverage accumulator.
+        for (int c = 0; c < colCount; ++c) cover[c] = 0;
+
+        for (int sub = 0; sub < 4; ++sub) {
+            float sy = py + SUB[sub];
+            int cnt = 0;
+            int contourStart = 0;
+            for (int e = 0; e < o.nEnds; ++e) {
+                int contourEnd = o.ends[e];
+                for (int i = contourStart; i < contourEnd; ++i) {
+                    int j = (i + 1 < contourEnd) ? (i + 1) : contourStart;
+                    float y1 = o.pts[i].y, y2 = o.pts[j].y;
+                    if (((y1 <= sy) && (y2 > sy)) || ((y2 <= sy) && (y1 > sy))) {
+                        float t = (sy - y1) / (y2 - y1);
+                        float xx = o.pts[i].x + t * (o.pts[j].x - o.pts[i].x);
+                        if (cnt < o.n + 4) {
+                            xs[cnt].x = xx - minX; xs[cnt].dir = (y2 > y1) ? 1 : -1; ++cnt;
+                        }
+                    }
+                }
+                contourStart = contourEnd;
+            }
+            if (o.nEnds == 0) {
+                for (int i = 0; i < o.n; ++i) {
+                    int j = (i + 1) % o.n;
+                    float y1 = o.pts[i].y, y2 = o.pts[j].y;
+                    if (((y1 <= sy) && (y2 > sy)) || ((y2 <= sy) && (y1 > sy))) {
+                        float t = (sy - y1) / (y2 - y1);
+                        float xx = o.pts[i].x + t * (o.pts[j].x - o.pts[i].x);
+                        if (cnt < o.n + 4) {
+                            xs[cnt].x = xx - minX; xs[cnt].dir = (y2 > y1) ? 1 : -1; ++cnt;
+                        }
+                    }
                 }
             }
-            contourStart = contourEnd;
-        }
-        // Defensive fallback: an outline that somehow has points but no recorded
-        // contour ends (should not happen) -> treat all points as one contour.
-        if (o.nEnds == 0) {
-            for (int i = 0; i < o.n; ++i) {
-                int j = (i + 1) % o.n;
-                float y1 = o.pts[i].y, y2 = o.pts[j].y;
-                if (((y1 <= sy) && (y2 > sy)) || ((y2 <= sy) && (y1 > sy))) {
-                    float t = (sy - y1) / (y2 - y1);
-                    float xx = o.pts[i].x + t * (o.pts[j].x - o.pts[i].x);
-                    if (cnt < o.n + 4) { xs[cnt].x = (int)xx; xs[cnt].dir = (y2 > y1) ? 1 : -1; ++cnt; }
+            if (cnt < 2) continue;
+            // Sort crossings by x (insertion sort; outlines are small).
+            for (int a = 1; a < cnt; ++a) {
+                Cross key = xs[a]; int b = a - 1;
+                while (b >= 0 && xs[b].x > key.x) { xs[b + 1] = xs[b]; --b; }
+                xs[b + 1] = key;
+            }
+            // Non-zero winding: fill spans while winding != 0, with horizontal
+            // anti-aliasing at the two span edges.
+            int wind = 0;
+            float spanStart = 0.f;
+            for (int k = 0; k < cnt; ++k) {
+                int prev = wind;
+                wind += xs[k].dir;
+                if (prev == 0 && wind != 0) spanStart = xs[k].x;
+                else if (prev != 0 && wind == 0) {
+                    float spanEnd = xs[k].x;
+                    int xb = (int)spanStart, xe = (int)spanEnd;
+                    for (int cx = xb; cx <= xe; ++cx) {
+                        if (cx < 0 || cx >= colCount) continue;
+                        float overlap = spanEnd - spanStart;
+                        if (cx == xb) overlap -= (spanStart - (float)cx);
+                        if (cx == xe) overlap -= ((float)(cx + 1) - spanEnd);
+                        if (overlap <= 0.f) continue;
+                        if (overlap > 1.f) overlap = 1.f;
+                        int add = (int)(overlap * 64.f + 0.5f);  // 4 subrows * 64 = 255
+                        int v = cover[cx] + add;
+                        cover[cx] = (u8)(v > 255 ? 255 : v);
+                    }
+                    spanStart = spanEnd;
                 }
             }
         }
-        if (cnt < 2) continue;
-        // Sort by x.
-        for (int a = 1; a < cnt; ++a) {
-            Cross key = xs[a]; int b = a - 1;
-            while (b >= 0 && xs[b].x > key.x) { xs[b + 1] = xs[b]; --b; }
-            xs[b + 1] = key;
-        }
-        // Non-zero winding: accumulate and fill spans while winding != 0.
-        int wind = 0, spanStart = 0;
-        for (int k = 0; k < cnt; ++k) {
-            int prev = wind;
-            wind += xs[k].dir;
-            if (prev == 0 && wind != 0) spanStart = xs[k].x;
-            else if (prev != 0 && wind == 0) {
-                int w = xs[k].x - spanStart;
-                if (w > 0) GpuFillRectAlpha(x0 + spanStart, y0 + py, w, 1, color, 255);
-            }
+        for (int cx = 0; cx < colCount; ++cx) {
+            if (cover[cx]) GpuFillRectAlpha(x0 + minX + cx, y0 + py, 1, 1, color, cover[cx]);
         }
     }
     kfree(xs);
+    kfree(cover);
 }
 
 // ---------------------------------------------------------------------------
@@ -577,19 +611,23 @@ static int scale_px(int px) {
     return (int)((i64)px * g_face.unitsPerEm / cp);
 }
 
-// CJK ideographs fill nearly the whole em box (advance ~= 1em), while the UI
-// lays them out in a cell sized to the font's point size.  Rendering them at
-// cap-height scale overflows that cell and makes neighbouring glyphs overlap
-// into an unreadable blob.  Scale CJK by the (taller) ascender so a glyph's
-// width matches the cell egui reserved.  Latin keeps the crisp cap scale.
+// CJK ideographs fill nearly the whole em box (advance ~= 1em), while egui
+// lays them out in a cell only `px` wide.  Two wrong fixes were tried before:
+//   * cap scale for both axes -> glyph is ~1.3x the cell, neighbours overlap;
+//   * ascender scale for both axes -> glyph squeezed to em=10 at px=12, every
+//     stroke under a pixel, integer scanline fill collapses it to ink blobs.
+// The correct answer: vertical size uses cap scale (full stroke detail), and
+// the horizontal axis is squeezed to fit the cell (see CJK_X_SQUEEZE in
+// TtfDraw).  That keeps strokes crisp and glyphs inside their reserved cell.
 static int scale_px_for(u32 cp, int px) {
-    if (!g_face.valid) return 0;
-    if (cp >= 0x2E80) {  // CJK radicals / ideographs / compatibility
-        int asc = g_face.ascender > 0 ? g_face.ascender : g_face.unitsPerEm;
-        return (int)((i64)px * g_face.unitsPerEm / asc);
-    }
+    (void)cp;  // vertical scale is the same for Latin and CJK: cap height
     return scale_px(px);
 }
+
+// Fraction of the vertical scale used for the horizontal axis of a CJK
+// ideograph, so an em-wide glyph fits the point-size-wide cell egui reserved.
+// 0.75 at px=12 maps em=16 -> 12px wide: strokes stay >=1px, no overlap.
+static constexpr float CJK_X_SQUEEZE = 0.75f;
 
 int TtfAdvance(u32 cp, int px) {
     if (!TtfReady()) return 0;
@@ -611,11 +649,17 @@ int TtfDraw(u32 cp, int x, int baseline, int px, u32 color) {
     if (!gid) return 0;
     int em = scale_px_for(cp, px);
     float s = (float)em / g_face.unitsPerEm;
+    bool cjk = cp >= 0x2E80;  // radicals / ideographs / compatibility
+    float sx = cjk ? s * CJK_X_SQUEEZE : s;  // squeeze horizontally to fit cell
     Outline o = {0};
-    build_outline(g_face, gid, o, 0, 0, s, -s, 0); // y flips: font up, screen down
+    build_outline(g_face, gid, o, 0, 0, sx, -s, 0); // y flips: font up, screen down
     if (!o.n) return (int)((i64)hmetric_advance(g_face, gid) * em / g_face.unitsPerEm);
     fill_outline(o, x, baseline, color);
+    // egui already positions each glyph with its own `g.pos.x`, so our return
+    // value is advisory.  Report the cell width for CJK (not the em width) to
+    // stay consistent if a future caller ever chains advances.
     int adv = (int)((i64)hmetric_advance(g_face, gid) * em / g_face.unitsPerEm);
+    if (cjk && adv > px) adv = px;
     kfree(o.pts); kfree(o.ends);
     return adv;
 }
