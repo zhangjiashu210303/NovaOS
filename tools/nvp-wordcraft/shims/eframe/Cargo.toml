@@ -1,0 +1,27 @@
+[package]
+name = "eframe"
+version = "0.37.1"
+edition = "2021"
+description = "NovaOS bare-metal shim for eframe: the App/Frame types an egui app implements, with no window, GL or wgpu backend"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+egui = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
+raw-window-handle = "0.6"
+
+[features]
+default = []
+glow = []
+wgpu = []
+wgpu_no_default_features = []
+persistence = []
+accesskit = []
+links = []
+clipboard = []
+default_fonts = []
+x11 = []
+wayland = []
+
+[lib]
+name = "eframe"
+path = "src/lib.rs"

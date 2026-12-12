@@ -1,0 +1,12 @@
+[package]
+name = "cap-std"
+version = "4.0.3"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "NVP bare-metal cap-std shim: std::fs backed, no rustix/io-extras"
+
+[lib]
+name = "cap_std"
+path = "src/lib.rs"
+
+[dependencies]

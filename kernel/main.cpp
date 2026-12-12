@@ -24,6 +24,7 @@
 #include "power.h"
 #include "cpu.h"
 #include "smp.h"
+#include "ttf.h"
 
 extern "C" void cpu_halt();
 extern "C" void cpu_sti();
@@ -196,6 +197,7 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
            name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP") ||
            name_ends_with(name, ".NVL") ||
+           name_ends_with(name, ".TTF") || name_ends_with(name, ".TTC") ||
            name_ends_with(name, ".DOCX") || name_ends_with(name, ".DOC") ||
            name_ends_with(name, ".ODT") || name_ends_with(name, ".RTF");
 }
@@ -1170,6 +1172,10 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
         serial_printf("Kernel: 3D buffer allocation failed\n");
     serial_printf("Kernel: ring0 ready, heap %u/%u KB\n",
                   (u32)(HeapUsed() / 1024), (u32)(HeapCapacity() / 1024));
+
+    // Load the system TrueType face from the ESP root (float.ttf/.ttc).
+    // Optional: the kernel falls back to the embedded bitmap font if absent.
+    TtfInit();
 
     AudioInit();
     KeyboardInit();

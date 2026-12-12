@@ -57,3 +57,11 @@ programs/std-demo/target/
 # include a 150MB WordCraft image that must never enter git).
 esp/NOVAOS/*.NVP
 esp/NOVAOS/*.NVL
+
+# QEMU/OVMF runtime artifacts written into the ESP by fat:rw mounts
+esp/NvVars
+
+# System TTF face: supplied at deploy time from the ESP root (float.ttf/.ttc),
+# generated from the variable font with tools/nvp-wordcraft/make_float_regular.py.
+esp/float.ttf
+esp/NOVAOS/float.ttf

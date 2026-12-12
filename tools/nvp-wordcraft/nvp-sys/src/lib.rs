@@ -80,9 +80,17 @@ pub struct NvpApi {
     pub load_lib: Option<unsafe extern "win64" fn(*const u8) -> i32>,                 // 0x1a8
     pub get_export: Option<unsafe extern "win64" fn(i32, *const u8) -> *mut u8>,       // 0x1b0
     pub lib_api: Option<unsafe extern "win64" fn() -> *const NvpApi>,                 // 0x1b8
+
+    // --- ABI v6: system TrueType face ---------------------------------------
+    pub ttf_ready: Option<unsafe extern "win64" fn() -> i32>,                          // 0x1c0
+    pub ttf_draw: Option<unsafe extern "win64" fn(u32, i32, i32, i32, u32) -> i32>,     // 0x1c8
+    pub ttf_advance: Option<unsafe extern "win64" fn(u32, i32) -> i32>,                 // 0x1d0
+    pub ttf_line_height: Option<unsafe extern "win64" fn(i32) -> i32>,                  // 0x1d8
+    pub ttf_text: Option<unsafe extern "win64" fn(*const u8, i32, i32, i32, u32, i32) -> i32>, // 0x1e0
+    pub ttf_face_name: Option<unsafe extern "win64" fn() -> *const u8>,                 // 0x1e8
 }
 
-const _: () = assert!(core::mem::size_of::<NvpApi>() == 448);
+const _: () = assert!(core::mem::size_of::<NvpApi>() == 496);
 const _: () = assert!(core::mem::offset_of!(NvpApi, print) == 0x08);
 const _: () = assert!(core::mem::offset_of!(NvpApi, write_file) == 0x138);
 const _: () = assert!(core::mem::offset_of!(NvpApi, env_get) == 0x198);
@@ -90,6 +98,10 @@ const _: () = assert!(core::mem::offset_of!(NvpApi, set_tls) == 0x1a0);
 const _: () = assert!(core::mem::offset_of!(NvpApi, load_lib) == 0x1a8);
 const _: () = assert!(core::mem::offset_of!(NvpApi, get_export) == 0x1b0);
 const _: () = assert!(core::mem::offset_of!(NvpApi, lib_api) == 0x1b8);
+const _: () = assert!(core::mem::offset_of!(NvpApi, ttf_ready) == 0x1c0);
+const _: () = assert!(core::mem::offset_of!(NvpApi, ttf_draw) == 0x1c8);
+const _: () = assert!(core::mem::offset_of!(NvpApi, ttf_text) == 0x1e0);
+const _: () = assert!(core::mem::offset_of!(NvpApi, ttf_face_name) == 0x1e8);
 
 static API: AtomicPtr<NvpApi> = AtomicPtr::new(core::ptr::null_mut());
 

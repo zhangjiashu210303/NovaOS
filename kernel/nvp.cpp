@@ -10,6 +10,7 @@
 #include "idt.h"
 #include "keyboard.h"
 #include "net.h"
+#include "ttf.h"
 #include "ramfs.h"
 #include "sysmem.h"
 
@@ -142,6 +143,16 @@ static int nvp_text_height(int scale)
     if (scale > 4) scale = 4;
     return GpuTextHeight(scale);
 }
+
+// --- ABI v6: system TrueType face ------------------------------------------
+static int  nvp_ttf_ready() { return TtfReady() ? 1 : 0; }
+static int  nvp_ttf_draw(u32 cp, i32 x, i32 baseline, i32 px, u32 color)
+{ return TtfDraw(cp, x, baseline, px, color); }
+static int  nvp_ttf_advance(u32 cp, i32 px) { return TtfAdvance(cp, px); }
+static int  nvp_ttf_line_height(i32 px) { return TtfLineHeight(px); }
+static int  nvp_ttf_text(const char* s, i32 x, i32 baseline, i32 px, u32 color, i32 spacing)
+{ return TtfText(s, x, baseline, px, color, spacing); }
+static const char* nvp_ttf_face_name() { return TtfFaceName(); }
 
 static void nvp_clear(u32 c) { GpuClear(c); }
 static void nvp_present()    { GpuPresent(); }
@@ -858,6 +869,14 @@ int NvpRunFile(const char* path)
     api.load_lib    = nvp_load_lib;
     api.get_export  = nvp_get_export;
     api.lib_api     = nvp_lib_api;  // same service table for libraries
+
+    // --- ABI v6 -------------------------------------------------------------
+    api.ttf_ready       = nvp_ttf_ready;
+    api.ttf_draw        = nvp_ttf_draw;
+    api.ttf_advance     = nvp_ttf_advance;
+    api.ttf_line_height = nvp_ttf_line_height;
+    api.ttf_text        = nvp_ttf_text;
+    api.ttf_face_name   = nvp_ttf_face_name;
 
     NvpEntry entry = (NvpEntry)(void*)(img + h.entryOff);
     ShellPrint("nvp: '%s' image=%u B mem=%u B entry=+0x%x relocs=%u base=%p\n",

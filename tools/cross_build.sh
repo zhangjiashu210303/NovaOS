@@ -19,7 +19,7 @@ BUILD=build-cross
 mkdir -p "$BUILD"
 
 ASMS="entry lowlevel isr wallpaper"
-SRCS="main serial format gdt idt paging heap gpu gpu_drv bootfs fs ramfs ui virtio ata ntfs exfat usb audio keyboard mouse power gfx3d tasking wm wifi wifi_crypto wifi_80211 virtio_net icons files settings startmenu d2d1 drv html net shell pe dll teb win32 ring nvp web cpu smp floppy blockdev fat32 iso9660 refs volume taskmgr argus_data argus_render argus"
+SRCS="main serial format gdt idt paging heap gpu gpu_drv bootfs fs ramfs ui virtio ata ntfs exfat usb audio keyboard mouse power gfx3d tasking wm wifi wifi_crypto wifi_80211 virtio_net icons files settings startmenu d2d1 drv html net shell pe dll teb win32 ring nvp web cpu smp floppy blockdev fat32 iso9660 refs volume taskmgr argus_data argus_render argus ttf"
 
 CFLAGS=(--target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility
         -std=c++20 -O2 -fno-exceptions -fno-rtti -fno-stack-protector

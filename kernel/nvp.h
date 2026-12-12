@@ -71,7 +71,10 @@ enum : u32 {
     //     the loader sets up FS.base before entering the program so Rust
     //     `thread_local!` works.  The NvpApi table gains set_tls/load_lib/
     //     get_export/unload_lib at the end.  All old offsets are preserved.
-    NVP_ABI_VERSION = 5,
+    // v6: appends the system TrueType face (float.ttf/.ttc loaded from the
+    // ESP root by the kernel).  Programs can draw glyphs at any pixel size
+    // without the 8x16 bitmap font's integer scaling.  Old offsets preserved.
+    NVP_ABI_VERSION = 6,
     NVP_HEADER_SIZE = 64,
     NVP_HEADER_SIZE_V5 = 96,
 };
@@ -231,6 +234,17 @@ struct NvpApi {
     // Get a pointer to the library's NvpApi-compatible service table that it
     // should use (the SAME table the program uses, so no duplicate services).
     const void* (*lib_api)();                                               // 0x1b8
+
+    // --- ABI v6: system TrueType font --------------------------------------
+    // The kernel loads float.ttf/.ttc from the ESP root at boot.  When no
+    // face is resident these return 0 / no-op and callers use the bitmap API.
+    int  (*ttf_ready)();                                                    // 0x1c0
+    int  (*ttf_draw)(u32 cp, i32 x, i32 baseline, i32 px, u32 color);        // 0x1c8
+    int  (*ttf_advance)(u32 cp, i32 px);                                     // 0x1d0
+    int  (*ttf_line_height)(i32 px);                                         // 0x1d8
+    int  (*ttf_text)(const char* utf8, i32 x, i32 baseline, i32 px,          // 0x1e0
+                     u32 color, i32 spacing);
+    const char* (*ttf_face_name)();                                          // 0x1e8
 };
 
 typedef void (*NvpEntry)(const NvpApi* api);

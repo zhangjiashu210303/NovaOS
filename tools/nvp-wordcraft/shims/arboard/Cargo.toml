@@ -1,0 +1,21 @@
+[package]
+name = "arboard"
+version = "3.7.0"
+edition = "2021"
+description = "NovaOS bare-metal shim for arboard: an in-process clipboard with no OS backend"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["image-data"]
+image-data = []
+# Backends the callers may ask for; on NovaOS the clipboard is in-process, so
+# these select nothing and exist only to satisfy feature resolution.
+wayland-data-control = []
+wl-clipboard-rs = []
+image = []
+windows-sys = []
+core-graphics = []
+
+[lib]
+name = "arboard"
+path = "src/lib.rs"
