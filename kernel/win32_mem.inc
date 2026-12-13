@@ -10,9 +10,15 @@ struct MemHdr {
     MemHdr* prev;
     u32 used;
     u32 reserved;
+    // Explicit tail padding: the header must be a multiple of 16 so the
+    // payload returned by HeapAlloc stays 16-byte aligned.  Rust's `std`
+    // allocator (and its SIMD memchr) assumes malloc returns max_align_t
+    // alignment; without this, `movdqa` faults with #GP on misaligned heap
+    // blocks.  sizeof was 40 before, i.e. 8 mod 16.
+    u64 align_pad;
 };
 static const u64 MEM_MAGIC = 0x4D454D48444B5231ULL;   // "MEMHDRK1"
-static const usize HDR_SIZE = sizeof(MemHdr);          // 32, already 16-aligned
+static const usize HDR_SIZE = sizeof(MemHdr);          // 48, multiple of 16
 // The list must stay sorted by address so coalescing only merges neighbours.
 static MemHdr* g_memHead = nullptr;
 static MemHdr* g_memTail = nullptr;
@@ -577,3 +583,24 @@ static i64 w_time(i64* out)
     return t;
 }
 static i64 w_clock() { return (i64)(TimerTicks() * 10ull); }
+
+// chrono's Local timezone support (used at WordCraft startup) calls these
+// kernel32 bindings. NovaOS runs in UTC, so report a zero-bias/no-DST zone and
+// make the conversion helpers identity transforms.
+static int w_GetTimeZoneInformationForYear(u16 /*wYear*/, void* /*pDtzi*/, void* ptzi)
+{
+    if (!ptzi) return 0;
+    memset(ptzi, 0, 172);            // Bias=0, StandardBias=0, DaylightBias=0
+    return 1;                        // succeeded
+}
+static int w_TzSpecificLocalTimeToSystemTime(const void* /*tz*/, const void* local, void* utc)
+{
+    if (!local || !utc) return 0;
+    memcpy(utc, local, 16);
+    return 1;
+}
+
+// COM factory / HRESULT-returning APIs must fail explicitly. Returning 0
+// (S_OK) without filling the out-parameter makes callers treat a null
+// interface as valid and crash on the first virtual call (rip near 0).
+static u64 w_eFail() { return 0x80004005ULL; }  // E_FAIL as HRESULT/u64

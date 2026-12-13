@@ -120,5 +120,23 @@ void ExceptionHandler(InterruptRegs* regs)
                   (void*)regs->r14, (void*)regs->r15);
     if (regs->vector == 14)
         serial_printf("  CR2=%p\n", read_cr2());
+    // Dump the bytes at the faulting RIP: 0f 0b means a Rust panic (ud2),
+    // anything else near a low address means a null indirect call/jump.
+    {
+        const unsigned char* ip = (const unsigned char*)regs->rip;
+        serial_printf("  rip bytes:");
+        for (int i = 0; i < 16; ++i)
+            serial_printf(" %02x", ip[i]);
+        serial_printf("\n");
+    }
+    // Dump the top of the stack so a null-call crash can be traced back to
+    // its callers (return addresses) with addr2line/objdump on the PE.
+    {
+        u64* sp = (u64*)regs->rsp;
+        serial_printf("  stack:");
+        for (int i = 0; i < 40; ++i)
+            serial_printf(" %p", (void*)sp[i]);
+        serial_printf("\n");
+    }
     cpu_halt();
 }

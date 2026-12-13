@@ -41,7 +41,11 @@ extern "C" u64 interrupt_dispatch(InterruptRegs* regs)
 void TaskTrampoline()
 {
     Task* self = CurrentTask();
-    if (self && self->teb) TebThreadAttach(self->teb);
+    // A brand-new task reaches here via context_switch without passing through
+    // thread_yield's TebActivate, so GS_BASE still points at the previous
+    // thread's TEB.  Activate our own TEB before any guest code (notably Rust's
+    // thread-local `set_current`) runs, otherwise all threads share one TLS.
+    if (self && self->teb) { TebActivate(self->teb); TebThreadAttach(self->teb); }
     if (self && self->entry)
         self->entry(self->arg);
     if (self && self->teb) TebThreadDetach(self->teb);

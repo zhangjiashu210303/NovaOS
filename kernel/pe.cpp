@@ -1,4 +1,53 @@
+// Kernel graphics entry points. Declared without parameters on purpose:
+// the export table only needs addresses, and callers use their own prototypes.
+void GlBindWindow(int);
+void VkBindWindow(int);
+void GlDirtyBegin();
+void GlDirtyAll();
+void GlDirtyRect(int, int, int, int);
+extern "C" {
+void glGenTextures();
+void glDeleteTextures();
+void glBindTexture();
+void glTexParameteri();
+void glTexImage2D();
+void glTexCoord2f();
+void glClearColor();
+void glClear();
+void glViewport();
+void glMatrixMode();
+void glLoadIdentity();
+void glLoadMatrixf();
+void glMultMatrixf();
+void glPushMatrix();
+void glPopMatrix();
+void glTranslatef();
+void glScalef();
+void glRotatef();
+void glFrustum();
+void glOrtho();
+void gluPerspective();
+void glEnable();
+void glDisable();
+void glShadeModel();
+void glLightfv();
+void glColor3f();
+void glColor3ub();
+void glColor4f();
+void glNormal3f();
+void glBegin();
+void glEnd();
+void glVertex3f();
+void glVertex2f();
+void glVertex3fv();
+void glNormal3fv();
+void glColor3fv();
+void glFinish();
+void glFlush();
+}
+
 #include "pe.h"
+#include "nvp.h"
 #include "fs.h"
 #include "bootfs.h"
 #include "heap.h"
@@ -215,12 +264,19 @@ static void api_blit(int id, const u32* src, int x, int y, int w, int h)
     u32* surface = api_surface(id, &sw, &sh);
     if (!surface || !src) return;
     GpuPushTarget(surface, sw, sh);
-    for (int yy = 0; yy < h; ++yy) {
-        if (y + yy < 0 || y + yy >= sh) continue;
-        const u32* row = src + (usize)yy * (usize)w;
-        for (int xx = 0; xx < w; ++xx) {
-            if (x + xx < 0 || x + xx >= sw) continue;
-            GpuPixel(x + xx, y + yy, row[xx]);
+    // GpuPushTarget resets the clip to the whole target, so the copy can be a
+    // row memcpy instead of a GpuPixel() call per pixel.  A full 1000x700
+    // present goes from ~700k out-of-line calls to ~700 memcpys, which matters
+    // a lot for QEMU (and for any app that repaints its whole surface).
+    int sx0 = x < 0 ? 0 : x;
+    int sx1 = x + w > sw ? sw : x + w;
+    int sy0 = y < 0 ? 0 : y;
+    int sy1 = y + h > sh ? sh : y + h;
+    if (sx1 > sx0 && sy1 > sy0) {
+        usize nbytes = (usize)(sx1 - sx0) * 4;
+        for (int dy = sy0; dy < sy1; ++dy) {
+            const u32* row = src + (usize)(dy - y) * (usize)w + (usize)(sx0 - x);
+            memcpy(surface + (usize)dy * (usize)sw + (usize)sx0, row, nbytes);
         }
     }
     GpuPopTarget();
@@ -327,6 +383,67 @@ struct ApiEntry {
     void (*fn)();
 };
 
+// Software Vulkan subset (kernel/vk.cpp).
+extern "C" {
+void vkCreateInstance();
+void vkDestroyInstance();
+void vkEnumeratePhysicalDevices();
+void vkGetPhysicalDeviceProperties();
+void vkGetPhysicalDeviceMemoryProperties();
+void vkGetPhysicalDeviceQueueFamilyProperties();
+void vkCreateDevice();
+void vkDestroyDevice();
+void vkGetDeviceQueue();
+void vkDeviceWaitIdle();
+void vkQueueWaitIdle();
+void vkCreateBuffer();
+void vkDestroyBuffer();
+void vkGetBufferMemoryRequirements();
+void vkAllocateMemory();
+void vkFreeMemory();
+void vkBindBufferMemory();
+void vkMapMemory();
+void vkUnmapMemory();
+void vkCreateImage();
+void vkDestroyImage();
+void vkCreateImageView();
+void vkDestroyImageView();
+void vkCreateRenderPass();
+void vkDestroyRenderPass();
+void vkCreateFramebuffer();
+void vkDestroyFramebuffer();
+void vkCreateShaderModule();
+void vkDestroyShaderModule();
+void vkCreatePipelineLayout();
+void vkDestroyPipelineLayout();
+void vkCreateGraphicsPipelines();
+void vkDestroyPipeline();
+void vkCreateCommandPool();
+void vkDestroyCommandPool();
+void vkAllocateCommandBuffers();
+void vkBeginCommandBuffer();
+void vkEndCommandBuffer();
+void vkResetCommandBuffer();
+void vkCmdBeginRenderPass();
+void vkCmdEndRenderPass();
+void vkCmdBindPipeline();
+void vkCmdBindVertexBuffers();
+void vkCmdPushConstants();
+void vkCmdSetViewport();
+void vkCmdSetScissor();
+void vkCmdPipelineBarrier();
+void vkCmdDraw();
+void vkQueueSubmit();
+void vkCreateSemaphore();
+void vkCreateFence();
+void vkWaitForFences();
+void vkResetFences();
+void vkDestroySemaphore();
+void vkDestroyFence();
+void vkUploadImageNova();
+void vkCmdBindTextureNova();
+}
+
 static const ApiEntry kApi[] = {
     { "nova_print",     reinterpret_cast<void (*)()>(api_print) },
     { "nova_print_int", reinterpret_cast<void (*)()>(api_print_int) },
@@ -363,6 +480,109 @@ static const ApiEntry kApi[] = {
     { "nova_fs_count",        reinterpret_cast<void (*)()>(api_fs_count) },
     { "nova_fs_name",         reinterpret_cast<void (*)()>(api_fs_name) },
     { "nova_get_arg",         reinterpret_cast<void (*)()>(api_get_arg) },
+    { "nova_nvp_manifest",    reinterpret_cast<void (*)()>(NvpManifest) },
+    { "nova_nvp_resource",    reinterpret_cast<void (*)()>(NvpResource) },
+    { "nova_nvp_self",        reinterpret_cast<void (*)()>(NvpSelfName) },
+    { "glClearColor", reinterpret_cast<void (*)()>(glClearColor) },
+    { "glClear", reinterpret_cast<void (*)()>(glClear) },
+    { "glViewport", reinterpret_cast<void (*)()>(glViewport) },
+    { "glMatrixMode", reinterpret_cast<void (*)()>(glMatrixMode) },
+    { "glLoadIdentity", reinterpret_cast<void (*)()>(glLoadIdentity) },
+    { "glLoadMatrixf", reinterpret_cast<void (*)()>(glLoadMatrixf) },
+    { "glMultMatrixf", reinterpret_cast<void (*)()>(glMultMatrixf) },
+    { "glPushMatrix", reinterpret_cast<void (*)()>(glPushMatrix) },
+    { "glPopMatrix", reinterpret_cast<void (*)()>(glPopMatrix) },
+    { "glTranslatef", reinterpret_cast<void (*)()>(glTranslatef) },
+    { "glScalef", reinterpret_cast<void (*)()>(glScalef) },
+    { "glRotatef", reinterpret_cast<void (*)()>(glRotatef) },
+    { "glFrustum", reinterpret_cast<void (*)()>(glFrustum) },
+    { "glOrtho", reinterpret_cast<void (*)()>(glOrtho) },
+    { "gluPerspective", reinterpret_cast<void (*)()>(gluPerspective) },
+    { "glEnable", reinterpret_cast<void (*)()>(glEnable) },
+    { "glDisable", reinterpret_cast<void (*)()>(glDisable) },
+    { "glShadeModel", reinterpret_cast<void (*)()>(glShadeModel) },
+    { "glLightfv", reinterpret_cast<void (*)()>(glLightfv) },
+    { "glColor3f", reinterpret_cast<void (*)()>(glColor3f) },
+    { "glColor3ub", reinterpret_cast<void (*)()>(glColor3ub) },
+    { "glColor4f", reinterpret_cast<void (*)()>(glColor4f) },
+    { "glNormal3f", reinterpret_cast<void (*)()>(glNormal3f) },
+    { "glBegin", reinterpret_cast<void (*)()>(glBegin) },
+    { "glEnd", reinterpret_cast<void (*)()>(glEnd) },
+    { "glVertex3f", reinterpret_cast<void (*)()>(glVertex3f) },
+    { "glVertex2f", reinterpret_cast<void (*)()>(glVertex2f) },
+    { "glVertex3fv", reinterpret_cast<void (*)()>(glVertex3fv) },
+    { "glNormal3fv", reinterpret_cast<void (*)()>(glNormal3fv) },
+    { "glColor3fv", reinterpret_cast<void (*)()>(glColor3fv) },
+    { "glFinish", reinterpret_cast<void (*)()>(glFinish) },
+    { "glFlush", reinterpret_cast<void (*)()>(glFlush) },
+    { "nova_gl_dirty_begin", reinterpret_cast<void (*)()>(GlDirtyBegin) },
+    { "nova_gl_dirty_all",   reinterpret_cast<void (*)()>(GlDirtyAll) },
+    { "nova_gl_dirty_rect",  reinterpret_cast<void (*)()>(GlDirtyRect) },
+    { "nova_gl_bind_window",  reinterpret_cast<void (*)()>(GlBindWindow) },
+    { "glGenTextures", reinterpret_cast<void (*)()>(glGenTextures) },
+    { "glDeleteTextures", reinterpret_cast<void (*)()>(glDeleteTextures) },
+    { "glBindTexture", reinterpret_cast<void (*)()>(glBindTexture) },
+    { "glTexParameteri", reinterpret_cast<void (*)()>(glTexParameteri) },
+    { "glTexImage2D", reinterpret_cast<void (*)()>(glTexImage2D) },
+    { "glTexCoord2f", reinterpret_cast<void (*)()>(glTexCoord2f) },
+    { "vkCreateInstance", reinterpret_cast<void (*)()>(vkCreateInstance) },
+    { "vkDestroyInstance", reinterpret_cast<void (*)()>(vkDestroyInstance) },
+    { "vkEnumeratePhysicalDevices", reinterpret_cast<void (*)()>(vkEnumeratePhysicalDevices) },
+    { "vkGetPhysicalDeviceProperties", reinterpret_cast<void (*)()>(vkGetPhysicalDeviceProperties) },
+    { "vkGetPhysicalDeviceMemoryProperties", reinterpret_cast<void (*)()>(vkGetPhysicalDeviceMemoryProperties) },
+    { "vkGetPhysicalDeviceQueueFamilyProperties", reinterpret_cast<void (*)()>(vkGetPhysicalDeviceQueueFamilyProperties) },
+    { "vkCreateDevice", reinterpret_cast<void (*)()>(vkCreateDevice) },
+    { "vkDestroyDevice", reinterpret_cast<void (*)()>(vkDestroyDevice) },
+    { "vkGetDeviceQueue", reinterpret_cast<void (*)()>(vkGetDeviceQueue) },
+    { "vkDeviceWaitIdle", reinterpret_cast<void (*)()>(vkDeviceWaitIdle) },
+    { "vkQueueWaitIdle", reinterpret_cast<void (*)()>(vkQueueWaitIdle) },
+    { "vkCreateBuffer", reinterpret_cast<void (*)()>(vkCreateBuffer) },
+    { "vkDestroyBuffer", reinterpret_cast<void (*)()>(vkDestroyBuffer) },
+    { "vkGetBufferMemoryRequirements", reinterpret_cast<void (*)()>(vkGetBufferMemoryRequirements) },
+    { "vkAllocateMemory", reinterpret_cast<void (*)()>(vkAllocateMemory) },
+    { "vkFreeMemory", reinterpret_cast<void (*)()>(vkFreeMemory) },
+    { "vkBindBufferMemory", reinterpret_cast<void (*)()>(vkBindBufferMemory) },
+    { "vkMapMemory", reinterpret_cast<void (*)()>(vkMapMemory) },
+    { "vkUnmapMemory", reinterpret_cast<void (*)()>(vkUnmapMemory) },
+    { "vkCreateImage", reinterpret_cast<void (*)()>(vkCreateImage) },
+    { "vkDestroyImage", reinterpret_cast<void (*)()>(vkDestroyImage) },
+    { "vkCreateImageView", reinterpret_cast<void (*)()>(vkCreateImageView) },
+    { "vkDestroyImageView", reinterpret_cast<void (*)()>(vkDestroyImageView) },
+    { "vkCreateRenderPass", reinterpret_cast<void (*)()>(vkCreateRenderPass) },
+    { "vkDestroyRenderPass", reinterpret_cast<void (*)()>(vkDestroyRenderPass) },
+    { "vkCreateFramebuffer", reinterpret_cast<void (*)()>(vkCreateFramebuffer) },
+    { "vkDestroyFramebuffer", reinterpret_cast<void (*)()>(vkDestroyFramebuffer) },
+    { "vkCreateShaderModule", reinterpret_cast<void (*)()>(vkCreateShaderModule) },
+    { "vkDestroyShaderModule", reinterpret_cast<void (*)()>(vkDestroyShaderModule) },
+    { "vkCreatePipelineLayout", reinterpret_cast<void (*)()>(vkCreatePipelineLayout) },
+    { "vkDestroyPipelineLayout", reinterpret_cast<void (*)()>(vkDestroyPipelineLayout) },
+    { "vkCreateGraphicsPipelines", reinterpret_cast<void (*)()>(vkCreateGraphicsPipelines) },
+    { "vkDestroyPipeline", reinterpret_cast<void (*)()>(vkDestroyPipeline) },
+    { "vkCreateCommandPool", reinterpret_cast<void (*)()>(vkCreateCommandPool) },
+    { "vkDestroyCommandPool", reinterpret_cast<void (*)()>(vkDestroyCommandPool) },
+    { "vkAllocateCommandBuffers", reinterpret_cast<void (*)()>(vkAllocateCommandBuffers) },
+    { "vkBeginCommandBuffer", reinterpret_cast<void (*)()>(vkBeginCommandBuffer) },
+    { "vkEndCommandBuffer", reinterpret_cast<void (*)()>(vkEndCommandBuffer) },
+    { "vkResetCommandBuffer", reinterpret_cast<void (*)()>(vkResetCommandBuffer) },
+    { "vkCmdBeginRenderPass", reinterpret_cast<void (*)()>(vkCmdBeginRenderPass) },
+    { "vkCmdEndRenderPass", reinterpret_cast<void (*)()>(vkCmdEndRenderPass) },
+    { "vkCmdBindPipeline", reinterpret_cast<void (*)()>(vkCmdBindPipeline) },
+    { "vkCmdBindVertexBuffers", reinterpret_cast<void (*)()>(vkCmdBindVertexBuffers) },
+    { "vkCmdPushConstants", reinterpret_cast<void (*)()>(vkCmdPushConstants) },
+    { "vkCmdSetViewport", reinterpret_cast<void (*)()>(vkCmdSetViewport) },
+    { "vkCmdSetScissor", reinterpret_cast<void (*)()>(vkCmdSetScissor) },
+    { "vkCmdPipelineBarrier", reinterpret_cast<void (*)()>(vkCmdPipelineBarrier) },
+    { "vkCmdDraw", reinterpret_cast<void (*)()>(vkCmdDraw) },
+    { "vkQueueSubmit", reinterpret_cast<void (*)()>(vkQueueSubmit) },
+    { "vkCreateSemaphore", reinterpret_cast<void (*)()>(vkCreateSemaphore) },
+    { "vkCreateFence", reinterpret_cast<void (*)()>(vkCreateFence) },
+    { "vkWaitForFences", reinterpret_cast<void (*)()>(vkWaitForFences) },
+    { "vkResetFences", reinterpret_cast<void (*)()>(vkResetFences) },
+    { "vkDestroySemaphore", reinterpret_cast<void (*)()>(vkDestroySemaphore) },
+    { "vkDestroyFence", reinterpret_cast<void (*)()>(vkDestroyFence) },
+    { "vkUploadImageNova", reinterpret_cast<void (*)()>(vkUploadImageNova) },
+    { "vkCmdBindTextureNova", reinterpret_cast<void (*)()>(vkCmdBindTextureNova) },
+    { "nova_vk_bind_window", reinterpret_cast<void (*)()>(VkBindWindow) },
 };
 
 u64 PeResolveNative(const char* name)
@@ -382,17 +602,8 @@ static bool copy_cstr(char* dst, usize cap, const char* src)
     return true;
 }
 
-int PeRunFile(const char* path)
+int PeRunImage(const u8* file, usize got, const char* path)
 {
-    if (!FsReady()) {
-        ShellPrint("run: no file system available (NTFS offline, no boot preload)\n");
-        return -1;
-    }
-    if (!path || !path[0]) {
-        ShellPrint("run: no file name\n");
-        return -1;
-    }
-
     DllProcessScope dllScope;
 
     // Expose the bare file name as the command line / image name.
@@ -404,40 +615,6 @@ int PeRunFile(const char* path)
 
     // Import failures inside a guest are otherwise opaque ("No module named
     // ..."), so the shell exposes `fstrace N` to log the shim's answers.
-
-    usize fileSize = FsFileSize(path);
-    if (!fileSize) {
-        ShellPrint("run: '%s' not found or empty\n", path);
-        return -1;
-    }
-    if (fileSize > 192 * 1024 * 1024) {
-        ShellPrint("run: '%s' is too large (%u bytes)\n", path, (u32)fileSize);
-        return -1;
-    }
-
-    // Preloaded images already sit in the boot set: map them in place instead
-    // of copying another 40+ MiB into a bump heap that never reclaims.
-    u8* file = nullptr;
-    usize got = 0;
-    usize bootSize = 0;
-    const void* boot = BootFsDataName(base, &bootSize);
-    if (boot && bootSize >= fileSize) {
-        file = (u8*)boot;
-        got = fileSize;
-    } else {
-        file = (u8*)kmalloc(fileSize + 16, 16);
-        if (!file) {
-            ShellPrint("run: out of memory for file buffer\n");
-            return -1;
-        }
-        got = FsReadFile(path, file, fileSize + 1);
-        if (!got) {
-            ShellPrint("run: cannot read '%s'\n", path);
-            return -1;
-        }
-        if (got > fileSize)
-            got = fileSize;
-    }
 
     if (got < 0x40 || file[0] != 'M' || file[1] != 'Z') {
         ShellPrint("run: '%s' is not a PE image (no MZ header)\n", path);
@@ -473,7 +650,7 @@ int PeRunFile(const char* path)
     u32 sizeOfImage = r32(opt + 56);
     u32 sizeOfHdrs  = r32(opt + 60);
     u32 numDirs     = r32(opt + 108);
-    if (sizeOfImage == 0 || sizeOfImage > 128 * 1024 * 1024) {
+    if (sizeOfImage == 0 || sizeOfImage > 512 * 1024 * 1024) {
         ShellPrint("run: '%s' has a bad image size (%u)\n", path, sizeOfImage);
         return -3;
     }
@@ -640,8 +817,11 @@ int PeRunFile(const char* path)
                 copy_cstr(fnName, sizeof(fnName), fname);
                 u64 target = DllResolveExport(dll, fnName);
                 if (!target) {
-                    ShellPrint("run: unresolved import '%s' (from %s)\n", fnName, dll);
-                    return -6;
+                    // Full upstream apps import Win32 APIs NovaOS doesn't
+                    // implement (printing, WinRT, DirectWrite, cryptography).
+                    // Bind those to a harmless stub so the app can start;
+                    // the NovaOS window/GPU paths use the APIs it does provide.
+                    target = (u64)(usize)&w_ordinalStub;
                 }
                 memcpy(img + iat, &target, 8);
             }
@@ -676,4 +856,56 @@ int PeRunFile(const char* path)
         api_flush_line();
     ShellPrint("run: '%s' returned (code %d)\n", path, g_exitCode);
     return 0;
+}
+
+int PeRunFile(const char* path)
+{
+    if (!FsReady()) {
+        ShellPrint("run: no file system available (NTFS offline, no boot preload)\n");
+        return -1;
+    }
+    if (!path || !path[0]) {
+        ShellPrint("run: no file name\n");
+        return -1;
+    }
+
+    const char* base = path;
+    for (const char* p = path; *p; ++p)
+        if (*p == '\\' || *p == '/')
+            base = p + 1;
+
+    usize fileSize = FsFileSize(path);
+    if (!fileSize) {
+        ShellPrint("run: '%s' not found or empty\n", path);
+        return -1;
+    }
+    if (fileSize > 192 * 1024 * 1024) {
+        ShellPrint("run: '%s' is too large (%u bytes)\n", path, (u32)fileSize);
+        return -1;
+    }
+
+    // Preloaded images already sit in the boot set: map them in place instead
+    // of copying another 40+ MiB into a bump heap that never reclaims.
+    u8* file = nullptr;
+    usize got = 0;
+    usize bootSize = 0;
+    const void* boot = BootFsDataName(base, &bootSize);
+    if (boot && bootSize >= fileSize) {
+        file = (u8*)boot;
+        got = fileSize;
+    } else {
+        file = (u8*)kmalloc(fileSize + 16, 16);
+        if (!file) {
+            ShellPrint("run: out of memory for file buffer\n");
+            return -1;
+        }
+        got = FsReadFile(path, file, fileSize + 1);
+        if (!got) {
+            ShellPrint("run: cannot read '%s'\n", path);
+            return -1;
+        }
+        if (got > fileSize)
+            got = fileSize;
+    }
+    return PeRunImage(file, got, path);
 }

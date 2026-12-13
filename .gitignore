@@ -32,3 +32,10 @@ shot*.png
 esp/NOVAOS/PYTHON.EXE
 esp/NOVAOS/PYTHON.LIB
 programs/ruststd/target/
+
+# Craft app binaries (several hundred MB; rebuilt from source)
+esp/NOVAOS/*.NVP
+esp/NOVAOS/*.EXE
+esp/NvVars
+build-linux/
+tools/__pycache__/

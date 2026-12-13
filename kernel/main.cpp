@@ -191,7 +191,7 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".TXT") || name_ends_with(name, ".APP") ||
            name_ends_with(name, ".DLL") || name_ends_with(name, ".PY") ||
            name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
-           name_ends_with(name, ".DAT");
+           name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP");
 }
 
 static void u16_to_ascii(const CHAR16* src, char* dst, usize cap)
@@ -278,7 +278,7 @@ static void preload_one(EFI_FILE_PROTOCOL* root, const CHAR16* path,
     }
     u8* data = nullptr;
     usize size = 0;
-    if (efi_read_all(f, &data, &size, 128 * 1024 * 1024)) {
+    if (efi_read_all(f, &data, &size, 512 * 1024 * 1024)) {
         BootFsAdd(name, data, size);
         serial_printf("BOOTFS: %s (%u bytes)\n", name, (u32)size);
         if (name_ends_with(name, "GPU.CFG") && size < sizeof(g_cfgText)) {
@@ -333,7 +333,7 @@ static void preload_dir(EFI_FILE_PROTOCOL* root, const CHAR16* dirPath)
         }
         if (!preload_wanted(name))
             continue;
-        if (fi->FileSize > 128 * 1024 * 1024)
+        if (fi->FileSize > 512 * 1024 * 1024)
             continue;
 
         CHAR16 full[256];
@@ -607,7 +607,7 @@ static void start_shell_on_own_stack()
     // not queryable from inside the loaded image.  Give the shell - and every
     // interpreter it hosts - a measurable stack of our own so native stack
     // probes report a realistic budget instead of tripping immediately.
-    const u64 stackSize = 2ULL * 1024 * 1024;
+    const u64 stackSize = 16ULL * 1024 * 1024;
     u8* base = (u8*)kmalloc_aligned((usize)stackSize, 16);
     if (!base) {
         serial_printf("TEB: shell stack allocation failed, staying on firmware stack\n");
@@ -999,7 +999,7 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
 
     // Reserve physically contiguous memory for the kernel heap before the
     // firmware memory map is frozen.  Identity paging makes V == P.
-    const u64 heapPages = 49152;     // 192 MiB
+    const u64 heapPages = 196608;    // 768 MiB (full wordcraft NVP + app heap)
     EFI_PHYSICAL_ADDRESS heapPhys = 0;
     if (gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, heapPages, &heapPhys) != EFI_SUCCESS) {
         con_print("ERROR: heap allocation failed\r\n");

@@ -33,7 +33,9 @@ struct Pin {
 };
 static const Pin k_pins[] = {
     { "终端",       ICON_TERMINAL,  WM_TERMINAL, 0, nullptr },
-    { "文件",       ICON_FOLDER, WM_FILES,  0, nullptr },
+    { "文件",       ICON_FOLDER, -1, 3, "FILEMGR.EXE" },
+    { "WordCraft",  ICON_DOCUMENTS, -1, 3, "WORDCRAFT.NVP" },
+    { "GridCraft",  ICON_GRID,      -1, 3, "GRIDCRAFT.NVP" },
     { "NovaOffice", ICON_DOCUMENTS, -1, 3, "OFFICE.EXE" },
     { "NovaPaint",  ICON_PICTURES,  -1, 3, "PAINT.EXE"  },
     { "设置",       ICON_SETTINGS,  WM_SETTINGS, 0, nullptr },
@@ -41,9 +43,9 @@ static const Pin k_pins[] = {
     { "Wi-Fi",      ICON_WIFI,      WM_WIFI,    0, nullptr },
     { "监视器",     ICON_COMPUTER,  WM_SYSTEM,  0, nullptr },
     { "3D 渲染",    ICON_GRID,      WM_3D,      0, nullptr },
-    { "图片",       ICON_PICTURES,  WM_FILES,   0, nullptr },
-    { "文档",       ICON_DOCUMENTS, WM_FILES,   0, nullptr },
-    { "下载",       ICON_DOWNLOAD,  WM_FILES,   0, nullptr },
+    { "图片",       ICON_PICTURES,  -1, 3, "FILEMGR.EXE" },
+    { "文档",       ICON_DOCUMENTS, -1, 3, "FILEMGR.EXE" },
+    { "下载",       ICON_DOWNLOAD,  -1, 3, "FILEMGR.EXE" },
     { "关机",       ICON_INFO,      -1,         1, nullptr },
     { "重启",       ICON_REFRESH,   -1,         2, nullptr },
 };
@@ -273,6 +275,21 @@ void StartMenuDraw(int mx, int my, int barH)
     }
 }
 
+// Map a position in the *filtered* list back to the pin array.  Typing a
+// query shrinks the visible list, so launching the visible entry by its
+// visible index (not the raw pin index) is what the user expects.
+static int visible_pin_index(int vis)
+{
+    if (!g_query[0]) return vis;
+    int n = 0;
+    for (int i = 0; i < k_pinCount; ++i)
+        if (query_match(k_pins[i].label)) {
+            if (n == vis) return i;
+            ++n;
+        }
+    return -1;
+}
+
 static void launch_pin(int i)
 {
     if (i < 0 || i >= k_pinCount) return;
@@ -356,8 +373,8 @@ void StartMenuKey(int key)
     }
     if (key == '\n' || key == '\r') {
         int n = visible_pin_count();
-        int chosen = g_focus >= 0 ? g_focus : 0;
-        if (n > 0) launch_pin(chosen);
+        int chosen = visible_pin_index(g_focus >= 0 ? g_focus : 0);
+        if (n > 0 && chosen >= 0) launch_pin(chosen);
         return;
     }
     if (key == '\b') {

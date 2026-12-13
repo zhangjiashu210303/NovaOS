@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "nvp.h"
 #include "gpu.h"
 #include "gpu_drv.h"
 #include "fs.h"
@@ -11,6 +12,7 @@
 #include "win32.h"
 #include "audio.h"
 #include "ata.h"
+#include "bootfs.h"
 #include "idt.h"
 #include "power.h"
 #include "gfx3d.h"
@@ -134,7 +136,10 @@ static void cmd_help()
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
          "  beep [hz]     play a tone on AC97\n"
-         "  run <file>    run a .EXE (PE64) or .CMD script\n"
+         "  run <file>    run a .EXE (PE64), .NVP package or .CMD script\n"
+         "  nvp           list installed NVP packages\n"
+         "  nvp info <f>  print a package manifest\n"
+         "  nvp run <f>   launch a package\n"
          "  cmd <file>    run a .CMD/.BAT batch script\n"
          "  3d            open the 3D viewport\n"
          "  gui           open the terminal view\n"
@@ -339,8 +344,14 @@ static void run_command(const char* line)
         WmOpen(WM_SYSTEM);
     else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0)
         WmOpen(WM_BROWSER);
-    else if (strcmp(cmd, "files") == 0 || strcmp(cmd, "explorer") == 0)
-        WmOpen(WM_FILES);
+    else if (strcmp(cmd, "files") == 0 || strcmp(cmd, "explorer") == 0) {
+        // NovaOS 自带的 WM_FILES 面板已被基于 egui 的文件管理器替换。
+        // 找不到新程序时仍回退到内置面板，保证系统可恢复。
+        if (BootFsFileSize("FILEMGR.NVP") || BootFsFileSize("FILEMGR.EXE"))
+            ShellLaunchApp(BootFsFileSize("FILEMGR.NVP") ? "FILEMGR.NVP" : "FILEMGR.EXE", "");
+        else
+            WmOpen(WM_FILES);
+    }
     else if (strcmp(cmd, "settings") == 0 || strcmp(cmd, "setting") == 0)
         WmOpen(WM_SETTINGS);
     else if (strcmp(cmd, "start") == 0)
@@ -460,6 +471,18 @@ static void run_command(const char* line)
                    (unsigned long long)TimerTicks(), (u32)(TimerTicks() / 100), (u32)(TimerTicks() % 100));
     else if (strcmp(cmd, "run") == 0 || strcmp(cmd, "exec") == 0)
         run_exec(arg);
+    else if (strcmp(cmd, "nvp") == 0) {
+        if (!arg[0]) {
+            emit("installed NVP packages:\n");
+            NvpListInstalled();
+        } else if (strncmp(arg, "info ", 5) == 0) {
+            NvpPrintInfo(arg + 5);
+        } else if (strncmp(arg, "run ", 4) == 0) {
+            NvpRunFile(arg + 4);
+        } else {
+            NvpPrintInfo(arg);
+        }
+    }
     else if (strcmp(cmd, "cmd") == 0 || strcmp(cmd, "batch") == 0) {
         if (arg[0])
             run_exec(arg);
@@ -569,12 +592,20 @@ static void run_exec(const char* spec)
         PeRunFile(path);
         return;
     }
+    if (ends_with_ci(path, ".NVP")) {
+        NvpRunFile(path);
+        return;
+    }
     if (ends_with_ci(path, ".CMD") || ends_with_ci(path, ".BAT")) {
         run_batch_file(path, args);
         return;
     }
 
-    // Unknown extension: sniff the MZ signature, otherwise treat as a script.
+    // Unknown extension: sniff the NVP / MZ signature, otherwise treat as a script.
+    if (NvpIsPackage(path)) {
+        NvpRunFile(path);
+        return;
+    }
     if (FsFileSize(path) >= 2) {
         u8 sig[2];
         if (FsReadFile(path, (char*)sig, sizeof(sig)) >= 2 && sig[0] == 'M' && sig[1] == 'Z') {
@@ -744,6 +775,15 @@ void ShellLaunchApp(const char* exe, const char* arg)
 {
     if (!exe || !*exe) return;
     PeSetArg(arg ? arg : "");
+    usize len = 0;
+    while (exe[len]) ++len;
+    if (len >= 4 && (exe[len - 4] == '.') &&
+        (exe[len - 3] == 'N' || exe[len - 3] == 'n') &&
+        (exe[len - 2] == 'V' || exe[len - 2] == 'v') &&
+        (exe[len - 1] == 'P' || exe[len - 1] == 'p')) {
+        NvpRunFile(exe);
+        return;
+    }
     PeRunFile(exe);
 }
 
@@ -1426,6 +1466,9 @@ static void handle_click(int mx, int my)
                 StartMenuToggle();
             } else if (b.kind == 101) {
                 PowerShutdown();
+            } else if (b.kind == WM_FILES) {
+                // 任务栏文件夹图标启动新的 egui 文件管理器。
+                ShellLaunchApp(BootFsFileSize("FILEMGR.EXE") ? "FILEMGR.EXE" : "FILEMGR.NVP", "");
             } else if (b.kind < 100) {
                 int idx = WmIndexByKind(b.kind);
                 if (idx >= 0 && WmAt(idx)->minimized)
@@ -1569,8 +1612,23 @@ void ShellRun()
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
                        g_lastDraw == 0 || animated || (now - g_lastDraw >= 100);
         if (fullDue) {
+            // When the only thing that changed is the frontmost app repainting
+            // itself (animation), everything outside its frame is still valid in
+            // the native framebuffer, so only that rectangle has to be pushed
+            // out.  A full-screen present copies the whole 1920x1080 surface on
+            // every animation frame, which on an emulated adapter costs more
+            // than the rendering itself.
+            bool app_only = animated && !clicked && !rightClicked && !wmChanged &&
+                            !(mb & 1) && !StartMenuIsOpen() && WmSnapTarget() == 0 &&
+                            !g_btnAnimating && WmFront() >= 0 &&
+                            WmAt(WmFront()) && WmAt(WmFront())->kind == WM_APP;
             draw_desktop();
-            GpuPresent();
+            if (app_only) {
+                const WmWindow* aw = WmAt(WmFront());
+                GpuPresentRect(aw->x, aw->y, aw->w, aw->h);
+            } else {
+                GpuPresent();
+            }
             g_lastDraw = now;
         } else if (moved) {
             int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
