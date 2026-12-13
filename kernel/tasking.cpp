@@ -5,12 +5,8 @@
 #include "heap.h"
 #include "serial.h"
 #include "format.h"
-#include "ring.h"
 
-// Task slots are never reclaimed (a Task* can be held by TaskWait), so the
-// table is sized for a long session: 12 slots ran out after a handful of
-// program launches and CreateThread then failed forever.
-static const int MAX_TASKS = 64;
+static const int MAX_TASKS = 12;
 static const u64 STACK_SIZE = 64 * 1024;
 static Task g_tasks[MAX_TASKS];
 static int g_count = 0;
@@ -25,12 +21,6 @@ extern "C" u64 interrupt_dispatch(InterruptRegs* regs)
 {
     if (regs->vector < 32) {
         ExceptionHandler(regs);              // does not return
-        return (u64)(usize)regs;
-    }
-    if (regs->vector == 0x80) {
-        // SYS_GETCPL returns to the outer-ring payload; SYS_EXIT/faults
-        // longjmp back to the ring-0 probe driver and do not return here.
-        RingSyscall(regs);
         return (u64)(usize)regs;
     }
     if (regs->vector == 0x20) {
@@ -51,7 +41,11 @@ extern "C" u64 interrupt_dispatch(InterruptRegs* regs)
 void TaskTrampoline()
 {
     Task* self = CurrentTask();
-    if (self && self->teb) TebThreadAttach(self->teb);
+    // A brand-new task reaches here via context_switch without passing through
+    // thread_yield's TebActivate, so GS_BASE still points at the previous
+    // thread's TEB.  Activate our own TEB before any guest code (notably Rust's
+    // thread-local `set_current`) runs, otherwise all threads share one TLS.
+    if (self && self->teb) { TebActivate(self->teb); TebThreadAttach(self->teb); }
     if (self && self->entry)
         self->entry(self->arg);
     if (self && self->teb) TebThreadDetach(self->teb);
@@ -168,22 +162,6 @@ Task* CurrentTask() { return g_ready ? &g_tasks[g_current] : nullptr; }
 int CurrentTaskIndex() { return g_current; }
 int TaskCount() { return g_count; }
 Task* TaskAt(int index) { return (index >= 0 && index < g_count) ? &g_tasks[index] : nullptr; }
-
-bool TaskTerminate(u64 id)
-{
-    if (!g_ready) return false;
-    Task* cur = CurrentTask();
-    for (int i = 0; i < g_count; ++i) {
-        Task* t = &g_tasks[i];
-        if (t->id != id) continue;
-        if (!t->alive) return false;
-        if (t == cur) return false;   // a task cannot kill itself here
-        t->alive = false;
-        t->exitCode = (u32)-1;
-        return true;
-    }
-    return false;
-}
 
 void SchedulerDump(char* out, usize cap)
 {

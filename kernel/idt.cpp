@@ -1,9 +1,5 @@
 #include "idt.h"
-#include "gdt.h"
 #include "serial.h"
-#include "pe.h"
-#include "ring.h"
-#include "nvp.h"
 
 #pragma pack(push, 1)
 struct IdtGate {
@@ -19,7 +15,6 @@ struct IdtGate {
 
 extern "C" u64 isr_stub_table[];
 extern "C" void isr_unused();
-extern "C" void isr128();
 
 alignas(16) static IdtGate g_idt[256];
 #pragma pack(push, 1)
@@ -31,28 +26,16 @@ struct IdtPointer {
 static IdtPointer g_idtr;
 static volatile u64 g_ticks = 0;
 
-// Emergency stack for the faults that can be *caused* by a broken stack.
-// Without IST a stack overflow faults again while pushing the exception frame,
-// escalates to a double fault and resets the machine; with IST2 the page fault
-// is delivered on a known-good stack, so the loader can unwind the program.
-alignas(16) static u8 g_faultStack[16 * 1024];
-
-static void set_gate(u8 vector, u64 handler, u8 dpl = 0, u8 ist = 0)
+static void set_gate(u8 vector, u64 handler)
 {
     IdtGate& g = g_idt[vector];
     g.offset_low = (u16)(handler & 0xFFFF);
     g.selector = 0x08;              // ring-0 code
-    g.ist = ist;
-    // 0x8E = present, DPL 0, 64-bit interrupt gate.  DPL occupies bits 5-6.
-    g.flags = (u8)(0x8E | ((dpl & 3) << 5));
+    g.ist = 0;
+    g.flags = 0x8E;                 // present, DPL 0, 64-bit interrupt gate
     g.offset_mid = (u16)((handler >> 16) & 0xFFFF);
     g.offset_high = (u32)((handler >> 32) & 0xFFFFFFFF);
     g.reserved = 0;
-}
-
-void IdtSetVector(u8 vector, u64 handler)
-{
-    set_gate(vector, handler);
 }
 
 void IdtInit()
@@ -62,36 +45,11 @@ void IdtInit()
         set_gate((u8)i, (u64)(usize)&isr_unused);
     for (int i = 0; i < 48; ++i)
         set_gate((u8)i, isr_stub_table[i]);
-    // INT 0x80 syscall gate reachable from CPL 1/2/3 (DPL=3).  IST stays 0 so
-    // the CPU performs the normal CPL>0 -> 0 stack switch through TSS.RSP0;
-    // RingProbe() temporarily points RSP0 at a private stack for the trap
-    // frame.  (RSP0 only works because Tss is packed to architectural offsets.)
-    set_gate(0x80, (u64)(usize)&isr128, 3, 0);
-    // #DF and #PF run on IST2 (see g_faultStack).
-    if (Tss* tss = GdtTss())
-        tss->ist[1] = (u64)(usize)&g_faultStack[sizeof(g_faultStack) - 16];
-    set_gate(8, isr_stub_table[8], 0, 2);
-    set_gate(14, isr_stub_table[14], 0, 2);
-    serial_printf("IDT: gate80 sel=%x flags=%x off=%p\n",
-                  g_idt[0x80].selector, g_idt[0x80].flags,
-                  (void*)(usize)((u64)g_idt[0x80].offset_high << 32 |
-                                 (u64)g_idt[0x80].offset_mid << 16 |
-                                 g_idt[0x80].offset_low));
 
     g_idtr.limit = (u16)(sizeof(g_idt) - 1);
     g_idtr.base = (u64)(usize)g_idt;
     idt_load(&g_idtr);
     serial_printf("IDT: 256 gates installed\n");
-}
-
-// Optionally route INT 0x80 through TSS IST1 with a dedicated ring0 stack.
-// Kept as an explicit capability; RingProbe currently uses the RSP0 path.
-void IdtSetSyscallStack(u64 ist1Top)
-{
-    Tss* tss = GdtTss();
-    if (tss)
-        tss->ist[0] = ist1Top;          // IST1 == tss->ist[0]
-    g_idt[0x80].ist = 1;
 }
 
 void PicInit()
@@ -162,18 +120,23 @@ void ExceptionHandler(InterruptRegs* regs)
                   (void*)regs->r14, (void*)regs->r15);
     if (regs->vector == 14)
         serial_printf("  CR2=%p\n", read_cr2());
-
-    // A fault raised inside an outer-ring probe payload is contained and
-    // unwound back to the ring-0 driver; it never halts the kernel.
-    if (RingHandleFault(regs))
-        return;              // not reached (longjmp)
-    // A running native NVP program is unwound back to its loader.
-    if (NvpHandleFault(regs))
-        return;              // not reached (longjmp)
-    // A loaded PE program may be able to recover: unwind it and keep the
-    // desktop alive.  Everything else (kernel faults, faults before any
-    // program ran) still halts, because there is no safe state to return to.
-    if (PeHandleFault(regs))
-        return;
+    // Dump the bytes at the faulting RIP: 0f 0b means a Rust panic (ud2),
+    // anything else near a low address means a null indirect call/jump.
+    {
+        const unsigned char* ip = (const unsigned char*)regs->rip;
+        serial_printf("  rip bytes:");
+        for (int i = 0; i < 16; ++i)
+            serial_printf(" %02x", ip[i]);
+        serial_printf("\n");
+    }
+    // Dump the top of the stack so a null-call crash can be traced back to
+    // its callers (return addresses) with addr2line/objdump on the PE.
+    {
+        u64* sp = (u64*)regs->rsp;
+        serial_printf("  stack:");
+        for (int i = 0; i < 40; ++i)
+            serial_printf(" %p", (void*)sp[i]);
+        serial_printf("\n");
+    }
     cpu_halt();
 }

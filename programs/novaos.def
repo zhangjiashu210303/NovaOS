@@ -1,37 +1,132 @@
 LIBRARY NOVAOS.DLL
 EXPORTS
-    nova_print
-    nova_print_int
-    nova_ticks
-    nova_alloc
-    nova_width
-    nova_height
-    nova_beep
-    nova_exit
-    nova_color
-    nova_window_create
-    nova_window_close
-    nova_window_present
-    nova_window_width
-    nova_window_height
-    nova_window_fill
-    nova_window_rect
-    nova_window_roundrect
-    nova_window_line
-    nova_window_text
-    nova_window_blit
-    nova_app_callbacks
-    nova_app_find
-    nova_fs_create
-    nova_fs_mkdir
-    nova_fs_delete
-    nova_fs_rename
-    nova_fs_write
-    nova_fs_read
-    nova_fs_size
-    nova_fs_exists
-    nova_fs_count
-    nova_fs_name
-    nova_get_arg
-    nova_python_run
-    nova_python_output
+nova_print
+nova_print_int
+nova_ticks
+nova_alloc
+nova_width
+nova_height
+nova_beep
+nova_exit
+nova_color
+nova_window_create
+nova_window_close
+nova_window_present
+nova_window_width
+nova_window_height
+nova_window_fill
+nova_window_rect
+nova_window_roundrect
+nova_window_line
+nova_window_text
+nova_window_blit
+nova_app_callbacks
+nova_app_find
+nova_fs_create
+nova_fs_mkdir
+nova_fs_delete
+nova_fs_rename
+nova_fs_write
+nova_fs_read
+nova_fs_size
+nova_fs_exists
+nova_fs_count
+nova_fs_name
+nova_get_arg
+nova_python_run
+nova_python_output
+glClearColor
+glViewport
+glMatrixMode
+glLoadIdentity
+glLoadMatrixf
+glMultMatrixf
+glPushMatrix
+glPopMatrix
+glTranslatef
+glScalef
+glRotatef
+glFrustum
+glOrtho
+gluPerspective
+glEnable
+glDisable
+glShadeModel
+glLightfv
+glColor3f
+glColor3ub
+glColor4f
+glNormal3f
+glBegin
+glEnd
+glVertex3f
+glVertex2f
+glVertex3fv
+glNormal3fv
+glColor3fv
+glFinish
+glFlush
+nova_gl_bind_window
+glClear
+vkCreateInstance
+vkDestroyInstance
+vkEnumeratePhysicalDevices
+vkGetPhysicalDeviceProperties
+vkGetPhysicalDeviceMemoryProperties
+vkGetPhysicalDeviceQueueFamilyProperties
+vkCreateDevice
+vkDestroyDevice
+vkGetDeviceQueue
+vkDeviceWaitIdle
+vkQueueWaitIdle
+vkCreateBuffer
+vkDestroyBuffer
+vkGetBufferMemoryRequirements
+vkAllocateMemory
+vkFreeMemory
+vkBindBufferMemory
+vkMapMemory
+vkUnmapMemory
+vkCreateImage
+vkDestroyImage
+vkCreateImageView
+vkDestroyImageView
+vkCreateRenderPass
+vkDestroyRenderPass
+vkCreateFramebuffer
+vkDestroyFramebuffer
+vkCreateShaderModule
+vkDestroyShaderModule
+vkCreatePipelineLayout
+vkDestroyPipelineLayout
+vkCreateGraphicsPipelines
+vkDestroyPipeline
+vkCreateCommandPool
+vkDestroyCommandPool
+vkAllocateCommandBuffers
+vkBeginCommandBuffer
+vkEndCommandBuffer
+vkResetCommandBuffer
+vkCmdBeginRenderPass
+vkCmdEndRenderPass
+vkCmdBindPipeline
+vkCmdBindVertexBuffers
+vkCmdPushConstants
+vkCmdSetViewport
+vkCmdSetScissor
+vkCmdPipelineBarrier
+vkCmdDraw
+vkQueueSubmit
+vkCreateSemaphore
+vkCreateFence
+vkWaitForFences
+vkResetFences
+vkDestroySemaphore
+vkDestroyFence
+nova_vk_bind_window
+glGenTextures
+glDeleteTextures
+glBindTexture
+glTexParameteri
+glTexImage2D
+glTexCoord2f

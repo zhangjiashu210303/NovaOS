@@ -7,13 +7,8 @@
 // (nova_print, nova_exit, ...) exported by the loader.
 // Returns 0 on success, negative on a loader error.
 int PeRunFile(const char* path);
-
-struct InterruptRegs;
-// Called by the CPU exception handler.  If a PE image is currently executing,
-// records the fault, abandons that program (and the thread it ran on) and
-// returns to PeRunFile's recovery point.  Returns false when no program is
-// running, so the caller can fall back to halting the machine.
-bool PeHandleFault(InterruptRegs* regs);
+// Same loader, but the image is already in memory (NVP packages, DLL payloads).
+int PeRunImage(const u8* file, usize got, const char* path);
 // Set the launch argument visible to a PE via nova_get_arg().  Used by the
 // file manager to open a document in the matching application.
 void PeSetArg(const char* s);

@@ -36,11 +36,6 @@ cpu_halt:
     hlt
     jmp     .h
 
-global cpu_hlt
-cpu_hlt:
-    hlt
-    ret
-
 global cpu_cli
 cpu_cli:
     cli

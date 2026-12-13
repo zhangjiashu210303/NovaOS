@@ -33,35 +33,9 @@ esp/NOVAOS/PYTHON.EXE
 esp/NOVAOS/PYTHON.LIB
 programs/ruststd/target/
 
-# Python bytecode from tools/*.py
-__pycache__/
-
-# Cross-compilation outputs (Linux host, clang+lld+nasm)
-build-cross/
-
-# Rust NVP build outputs
-build-nvp/
-programs/rust-browser/target/
-programs/rust-hello/target/
-programs/rust-crash/target/
-
-# Rust NVP build outputs (word processor)
-programs/rust-office/target/
-
-# Rust standard library + std-demo build outputs
-programs/nova_std/target/
-programs/std-demo/target/
-
-# NVP/NVL native program binaries are build artifacts.  Sources live in the
-# wordcraft-src workspace; regenerate into esp/NOVAOS at deploy time (these
-# include a 150MB WordCraft image that must never enter git).
+# Craft app binaries (several hundred MB; rebuilt from source)
 esp/NOVAOS/*.NVP
-esp/NOVAOS/*.NVL
-
-# QEMU/OVMF runtime artifacts written into the ESP by fat:rw mounts
+esp/NOVAOS/*.EXE
 esp/NvVars
-
-# System TTF face: supplied at deploy time from the ESP root (float.ttf/.ttc),
-# generated from the variable font with tools/nvp-wordcraft/make_float_regular.py.
-esp/float.ttf
-esp/NOVAOS/float.ttf
+build-linux/
+tools/__pycache__/

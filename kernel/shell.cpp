@@ -1,19 +1,18 @@
 #include "shell.h"
+#include "nvp.h"
 #include "gpu.h"
 #include "gpu_drv.h"
 #include "fs.h"
-#include "volume.h"
-#include "fat32.h"
 #include "keyboard.h"
 #include "mouse.h"
 #include "tasking.h"
-#include "taskmgr.h"
 #include "heap.h"
 #include "ntfs.h"
 #include "pe.h"
 #include "win32.h"
 #include "audio.h"
 #include "ata.h"
+#include "bootfs.h"
 #include "idt.h"
 #include "power.h"
 #include "gfx3d.h"
@@ -22,7 +21,6 @@
 #include "sysmem.h"
 #include "wm.h"
 #include "wifi.h"
-#include "wifi_80211.h"
 #include "files.h"
 #include "settings.h"
 #include "startmenu.h"
@@ -31,17 +29,10 @@
 #include "ramfs.h"
 #include "virtio.h"
 #include "d2d1.h"
-#include "cpu.h"
-#include "smp.h"
 #include "glass.h"
-#include "ring.h"
-#include "nvp.h"
 #include "ui.h"
-#include "design.h"
-#include "argus.h"
 #include "html.h"
 #include "browser_page.h"
-#include "web.h"
 #include "net.h"
 
 static const int MAX_LINES = 64;
@@ -51,7 +42,6 @@ static int g_lineCount = 0;
 static char g_input[128];
 static int g_inputLen = 0;
 static u64 g_lastDraw = 0;
-static u64 g_lastMinute = ~0ULL;    // tray clock resolution: one repaint/minute
 static u64 g_commandCount = 0;
 static int g_browserScroll = 0;
 static HtmlBlock g_htmlBlocks[64];
@@ -135,30 +125,21 @@ static void cmd_help()
     emit("Commands:\n"
          "  help          this list\n"
          "  ls            list files (NTFS or boot ESP)\n"
-         "  cat <file>    print a file (cat C:\\FILE.TXT reads a drive)\n"
-         "  dir <drv>:    list a drive's root (e.g. dir C:)\n"
-         "  disks         list all drives (FAT32/NTFS/ReFS/exFAT/CD/floppy)\n"
-         "  wtest <path>  write+readback test on a drive (e.g. D:\\test.txt)\n"
-         "  ntfswtest <drive>:\\<file>  in-place overwrite test (NTFS cluster write)\n"
-         "  format <drv>  format a drive as FAT32 (destructive, e.g. format D:)\n"
+         "  cat <file>    print a file\n"
          "  ntfsinfo      file system information\n"
          "  sysinfo       CPU / memory / GPU / audio\n"
-         "  taskmgr       task manager (process table); /g GUI; /k <pid> end task\n"
-         "  cpu           CPUID topology and L1/L2/L3 cache hierarchy\n"
-         "  smp           multi-core status / parallel benchmark\n"
-         "  crashtest     run five faulty NVP programs, prove isolation\n"
          "  drivers       PCI devices and registered drivers\n"
          "  net           network interface status\n"
          "  net arp <ip>  send an ARP request\n"
          "  net udp <ip> <port> <text>  send a UDP datagram\n"
-         "  tcp <connect|send|recv|close>  real TCP socket\n"
          "  gpu           GPU driver and mode details\n"
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
-         "  ring          IA-32e privilege ring probe (CPL0/1/2)\n"
-         "  nvp           NovaOS Native Program (.NVP) format info\n"
          "  beep [hz]     play a tone on AC97\n"
-         "  run <file>    run .NVP native, .EXE (PE64) or .CMD script\n"
+         "  run <file>    run a .EXE (PE64), .NVP package or .CMD script\n"
+         "  nvp           list installed NVP packages\n"
+         "  nvp info <f>  print a package manifest\n"
+         "  nvp run <f>   launch a package\n"
          "  cmd <file>    run a .CMD/.BAT batch script\n"
          "  3d            open the 3D viewport\n"
          "  gui           open the terminal view\n"
@@ -179,7 +160,6 @@ static void cmd_help()
          "  wifi scan     rescan access points\n"
          "  wifi list     list available networks\n"
          "  wifi info     show PCI adapter details\n"
-         "  wifi selftest verify 802.11 frame codecs\n"
          "  wifi connect <ssid>   associate with an AP\n"
          "  wifi disconnect       leave the current AP\n"
          "  poweroff      ACPI shutdown\n"
@@ -190,14 +170,10 @@ static void cmd_help()
 static void cmd_gpu()
 {
     ShellPrint("Driver    : %s\n", GpuDriverName());
-    ShellPrint("Mode      : native %ux%u, UI %ux%u, pitch %u B/row\n",
-               GpuNativeWidth(), GpuNativeHeight(), GpuWidth(), GpuHeight(),
-               GpuPitch());
+    ShellPrint("Mode      : native %ux%u, UI %ux%u\n",
+               GpuNativeWidth(), GpuNativeHeight(), GpuWidth(), GpuHeight());
     ShellPrint("Framebuffer: %p\n", (void*)(usize)GpuFbPhys());
-    ShellPrint("Backends  : firmware GOP/LFB (universal 2D), Bochs stdvga, virtio-gpu 2D\n");
-    ShellPrint("VirtIO    : %s\n", VirtioGpuReady() ? "active" : "idle");
-    ShellPrint("Config    : GPU.CFG on NTFS or boot ESP; driver=auto|gop|stdvga|virtio|lfb\n");
-    ShellPrint("Limit     : no 3D acceleration, no per-vendor kernel mode-setting\n");
+    ShellPrint("Config    : GPU.CFG on NTFS or boot ESP (native PCI driver)\n");
 }
 
 static void cmd_sysinfo()
@@ -216,150 +192,6 @@ static void cmd_sysinfo()
     ShellPrint("File system: %s\n", FsSource());
     ShellPrint("Scheduler : %d tasks, %llu ticks\n", TaskCount(),
                (unsigned long long)TimerTicks());
-}
-
-static void cmd_ring()
-{
-    ShellPrint("Current privilege level: CPL%u\n", RingCurrentCpl());
-    ShellPrint("IA-32e: 0xFF ring0 code/data, 0xFA/DPL3, 0xDA/DPL2, 0xBA/DPL1\n");
-    ShellPrint("Switch: IRETQ to outer DPL, INT 0x80 (DPL3) trap gate back to R0\n\n");
-
-    for (int ring = 1; ring <= 2; ++ring) {
-        RingProbeResult benign;
-        RingProbe(ring, false, &benign);
-        ShellPrint("CPL%u benign  : entered=%s observed=CPL%u syscall=CPL%u  %s\n",
-                   ring, benign.entered ? "yes" : "NO ",
-                   benign.observedCpl, benign.syscallCpl,
-                   (benign.entered && benign.syscallOk) ? "PASS" : "FAIL");
-
-        RingProbeResult fault;
-        RingProbe(ring, true, &fault);
-        ShellPrint("CPL%u CLI test : fault vector=%u at CPL%u  %s\n",
-                   ring, fault.faultVector, fault.faultCpl,
-                   fault.isolationOk ? "PASS (#GP, CPL>0 cannot cli)"
-                                     : "FAIL");
-    }
-    ShellPrint("\nA CPL0-only CLI is rejected with #GP inside ring1/2,\n"
-               "proving these are real hardware privilege levels.\n");
-}
-
-static void cmd_cpu()
-{
-    CpuProbe();
-    char buf[320];
-    emit("CPU topology (CPUID)\n");
-    format(buf, sizeof(buf), "  brand      %s\n", CpuBrand());
-    emit(buf);
-    format(buf, sizeof(buf), "  vendor     %s\n", CpuVendor());
-    emit(buf);
-    format(buf, sizeof(buf), "  family %d model %d stepping %d\n",
-           CpuFamily(), CpuModel(), CpuStepping());
-    emit(buf);
-    format(buf, sizeof(buf), "  %d physical core(s), %d logical processor(s)\n",
-           CpuPhysicalCount(), CpuLogicalCount());
-    emit(buf);
-    format(buf, sizeof(buf), "  line size  %u B\n", CpuCacheLineSize());
-    emit(buf);
-    emit("Cache hierarchy (leaf 4 / 0x8000001D)\n");
-    for (int i = 0; i < CpuCacheCount(); ++i) {
-        const CpuCache* c = CpuCacheAt(i);
-        if (!c)
-            break;
-        const char* kind = c->kind == 1 ? "data" : c->kind == 2 ? "instr" : "unified";
-        char assoc[16];
-        if (c->ways)
-            format(assoc, sizeof(assoc), "%u-way", (u32)c->ways);
-        else
-            format(assoc, sizeof(assoc), "full");
-        format(buf, sizeof(buf),
-               "  L%u %-7s %6u KiB  %6s  %3u B line  shared by %u\n",
-               (u32)c->level, kind, c->sizeKB, assoc,
-               (u32)c->lineSize, (u32)c->sharedBy);
-        emit(buf);
-    }
-    CpuSummary(buf, sizeof(buf));
-    format(buf + 200, 100, "  summary    %s\n", buf);
-    emit(buf + 200);
-}
-
-static void cmd_smp(const char* arg)
-{
-    char buf[256];
-    SmpInfo(buf, sizeof(buf));
-    emit(buf);
-
-    bool bench = arg && strcmp(arg, "bench") == 0;
-    if (!bench) {
-        emit("  run 'smp bench' for the parallel and cache measurements\n");
-        return;
-    }
-    emit("Running benchmark...\n");
-    SmpBenchResult r;
-    if (!SmpBenchmark(&r)) {
-        emit("smp: out of memory\n");
-        return;
-    }
-    format(buf, sizeof(buf), "  buffer      %u KiB in %u KiB chunks\n",
-           r.bytes / 1024, r.blockBytes / 1024);
-    emit(buf);
-    format(buf, sizeof(buf), "  serial      1 core    %llu cycles\n", r.serialCycles);
-    emit(buf);
-    format(buf, sizeof(buf), "  parallel    %d core(s) %llu cycles\n",
-           r.coresUsed, r.parallelCycles);
-    emit(buf);
-    if (r.parallelCycles) {
-        u32 x100 = (u32)((r.serialCycles * 100) / r.parallelCycles);
-        format(buf, sizeof(buf), "  speedup     %u.%02ux\n", x100 / 100, x100 % 100);
-        emit(buf);
-    }
-    format(buf, sizeof(buf), "  ap wakes    %u (inter-processor interrupts)\n",
-           SmpApWakeCount());
-    emit(buf);
-    format(buf, sizeof(buf), "  checksum    %llx\n", r.checksum);
-    emit(buf);
-    emit("Cache behaviour (same buffer, same number of loads)\n");
-    format(buf, sizeof(buf), "  streaming   %llu cycles\n", r.streamCycles);
-    emit(buf);
-    format(buf, sizeof(buf), "  blocked     %llu cycles (tile sized to L1/L2)\n",
-           r.blockedCycles);
-    emit(buf);
-    format(buf, sizeof(buf), "  strided     %llu cycles (one qword per 4 KiB)\n",
-           r.stridedCycles);
-    emit(buf);
-}
-
-static void cmd_crashtest()
-{
-    static const char* kCases[][2] = {
-        { "\\NOVAOS\\CNULL.NVP", "null pointer write" },
-        { "\\NOVAOS\\CDIV0.NVP", "integer divide by zero" },
-        { "\\NOVAOS\\CUD2.NVP",  "invalid opcode" },
-        { "\\NOVAOS\\CSTK.NVP",  "unbounded recursion" },
-        { "\\NOVAOS\\CGDT.NVP",  "system descriptor load" },
-    };
-    int runs = 0;
-    for (int i = 0; i < 5; ++i) {
-        ShellPrint("crashtest %d/5: %s\n", i + 1, kCases[i][1]);
-        int rc = NvpRunFile(kCases[i][0]);
-        ShellPrint("crashtest: loader returned %d, kernel alive\n", rc);
-        ++runs;
-    }
-    ShellPrint("crashtest: %d faulty programs contained, shell still running\n",
-               runs);
-    ShellPrint("crashtest: heap %u/%u KiB, %d tasks\n",
-               (u32)(HeapUsed() / 1024), (u32)(HeapCapacity() / 1024),
-               TaskCount());
-}
-
-static void cmd_nvp()
-{
-    ShellPrint("NVP - NovaOS Native Program\n");
-    ShellPrint("  format: custom 8-byte magic (NVOSPRG), %u-byte header\n",
-               (u32)NVP_HEADER_SIZE);
-    ShellPrint("  image : flat, position-independent; entry receives NvpApi*\n");
-    ShellPrint("  links : no MZ/PE header, no imports, no DLL, no CRT, no Win32\n");
-    ShellPrint("  build : assemble raw x86-64, wrap with tools/mknvp.py, then\n");
-    ShellPrint("          run HELLO.NVP\n");
 }
 
 static void run_command(const char* line);
@@ -388,124 +220,11 @@ static void run_command(const char* line)
         emit(out);
     } else if (strcmp(cmd, "cat") == 0) {
         char out[4096];
-        usize n = 0;
-        if (arg && arg[0] && arg[1] == ':' && VolByLetter(arg[0]))
-            n = VolRead(arg[0], arg, out, sizeof(out));
-        else
-            n = FsReadFile(arg, out, sizeof(out));
+        usize n = FsReadFile(arg, out, sizeof(out));
         if (n)
             emit(out);
         else
             ShellPrint("cat: cannot read '%s'\n", arg);
-    } else if (strcmp(cmd, "dir") == 0) {
-        // List a drive's root via the volume manager: "dir C:" or "dir C:\".
-        if (!arg || !arg[0] || arg[1] != ':') {
-            ShellPrint("usage: dir <letter>:   e.g. dir C:\n");
-        } else {
-            const Volume* v = VolByLetter(arg[0]);
-            if (!v) ShellPrint("dir: no such drive %c:\n", arg[0]);
-            else {
-                char names[64][64]; u64 sizes[64]; u8 dirs[64];
-                int n = VolList(arg[0], names, sizes, dirs, 64);
-                ShellPrint("Volume %c: (%s), %d entries\n", arg[0],
-                           v->fsType == FS_FAT32 ? "FAT32" :
-                           v->fsType == FS_FLOPPY ? "FAT12" :
-                           v->fsType == FS_NTFS ? "NTFS" :
-                           v->fsType == FS_ISO9660 ? "ISO9660" :
-                           v->fsType == FS_REFS ? "ReFS" :
-                           v->fsType == FS_EXFAT ? "exFAT" :
-                           v->fsType == FS_RAM ? "RAM" :
-                           v->fsType == FS_BOOTFS ? "ESP" : "FS", n);
-                for (int i = 0; i < n; ++i)
-                    ShellPrint("  %s%s  %u\n", dirs[i] ? "  <DIR> " : "        ",
-                               names[i], (u32)sizes[i]);
-            }
-        }
-    } else if (strcmp(cmd, "disks") == 0) {
-        char letters[32]; u8 types[32]; char models[32][48];
-        int n = FsListDrives(letters, types, models, 32);
-        ShellPrint("Drives detected: %d\n", n);
-        ShellPrint("  Drv  Filesystem   Writable  Device\n");
-        const char* fsn[] = {"?", "FAT32", "NTFS", "ReFS", "exFAT", "ISO9660", "FAT12", "ESP", "RAM"};
-        for (int i = 0; i < n; ++i) {
-            const Volume* v = VolInfo(i);
-            const char* fs = (types[i] < 9) ? fsn[types[i]] : "?";
-            ShellPrint("  %c:   %-10s  %-8s  %s\n", letters[i], fs,
-                       v->writable ? "yes" : "no", models[i]);
-        }
-        if (!n) ShellPrint("  (no storage devices detected)\n");
-    } else if (strcmp(cmd, "wtest") == 0) {
-        if (!arg || !*arg) {
-            ShellPrint("usage: wtest <path>   e.g. wtest N:\\hello.txt\n");
-        } else {
-            const char* payload = "NovaOS real disk write/readback OK\n";
-            u32 len = (u32)strlen(payload);
-            bool ok = FsWriteFile(arg, payload, len);
-            ShellPrint("wtest: write '%s' -> %s\n", arg, ok ? "OK" : "FAILED");
-            if (ok) {
-                char buf[256];
-                memset(buf, 0, sizeof(buf));
-                usize got = FsFileSizeV(arg);
-                usize rd = VolRead(arg[0], arg, buf, sizeof(buf) - 1);
-                buf[rd < sizeof(buf) ? rd : sizeof(buf) - 1] = 0;
-                ShellPrint("wtest: size=%u readback=%u bytes: %s\n",
-                           (u32)got, (u32)rd, rd ? buf : "(empty)");
-                ShellPrint("wtest: %s\n", (rd == len && memcmp(buf, payload, len) == 0)
-                           ? "PASS (readback matches)" : "FAIL (mismatch)");
-            }
-        }
-    } else if (strcmp(cmd, "ntfswtest") == 0) {
-        // In-place overwrite of an existing (non-resident) file on any volume,
-        // used to prove real NTFS cluster writes.  Usage: ntfswtest E:\WRITETEST.TXT
-        if (!arg || !arg[0] || arg[1] != ':') {
-            ShellPrint("usage: ntfswtest <letter>:\\<existing-file>\n");
-        } else {
-            const char* payload =
-                "NovaOS REAL NTFS CLUSTER WRITE - this content was written "
-                "in-place into already-allocated MFT data runs by NovaOS and "
-                "can be verified from Linux ntfs-3g. 0123456789 END\n";
-            u32 len = (u32)strlen(payload);
-            bool ok = VolWrite(arg[0], arg, payload, len);
-            ShellPrint("ntfswtest: overwrite '%s' -> %s (%u bytes)\n",
-                       arg, ok ? "OK" : "FAILED", len);
-            if (ok) {
-                char buf[512];
-                memset(buf, 0, sizeof(buf));
-                usize rd = VolRead(arg[0], arg, buf, sizeof(buf) - 1);
-                buf[rd < sizeof(buf) ? rd : sizeof(buf) - 1] = 0;
-                // In-place overwrite keeps the MFT valid-size (original file
-                // was larger), so compare only the bytes we wrote.
-                bool match = (rd >= len && memcmp(buf, payload, len) == 0);
-                ShellPrint("ntfswtest: readback=%u bytes (wrote %u) %s\n", (u32)rd, len,
-                           match ? "PASS (NTFS write verified)" : "FAIL (mismatch)");
-            }
-        }
-    } else if (strcmp(cmd, "refsinfo") == 0) {
-        if (!arg || !arg[0] || arg[1] != ':') {
-            ShellPrint("usage: refsinfo <letter>:   e.g. refsinfo R:\n");
-        } else {
-            const Volume* v = VolByLetter(arg[0]);
-            if (!v || v->fsType != FS_REFS)
-                ShellPrint("refsinfo: %c: is not a ReFS volume\n", arg[0]);
-            else {
-                char info[1024];
-                RefsInfo(&v->refs, info, sizeof(info));
-                emit(info);
-            }
-        }
-    } else if (strcmp(cmd, "format") == 0) {
-        if (!arg || !*arg || arg[1] != ':') {
-            ShellPrint("usage: format <letter>:   e.g. format D:\n");
-        } else {
-            const Volume* v = VolByLetter(arg[0]);
-            if (!v) ShellPrint("format: no such drive %c:\n", arg[0]);
-            else if (v->bd < 0) ShellPrint("format: %c: is a virtual drive\n", arg[0]);
-            else {
-                ShellPrint("format: formatting %c: as FAT32 (destructive)...\n", arg[0]);
-                bool ok = Fat32Format(v->bd);
-                ShellPrint("format: %s\n", ok ? "done" : "FAILED");
-            }
-        }
     } else if (strcmp(cmd, "ntfsinfo") == 0) {
         char out[1024];
         if (NtfsReady())
@@ -513,16 +232,8 @@ static void run_command(const char* line)
         else
             FsList(out, sizeof(out));
         emit(out);
-    }     else if (strcmp(cmd, "sysinfo") == 0)
+    } else if (strcmp(cmd, "sysinfo") == 0)
         cmd_sysinfo();
-    else if (strcmp(cmd, "cpu") == 0)
-        cmd_cpu();
-    else if (strcmp(cmd, "smp") == 0)
-        cmd_smp(arg);
-    else if (strcmp(cmd, "crashtest") == 0)
-        cmd_crashtest();
-    else if (strcmp(cmd, "ring") == 0)
-        cmd_ring();
     else if (strcmp(cmd, "drivers") == 0) {
         char buf[2048];
         DrvInfo(buf, sizeof(buf));
@@ -559,57 +270,6 @@ static void run_command(const char* line)
             ShellPrint("%s -> %u.%u.%u.%u\r\n", arg, ip[0], ip[1], ip[2], ip[3]);
         else
             ShellPrint("dns: resolution failed\r\n");
-    }
-    else if (strcmp(cmd, "tcp") == 0) {
-        static TcpConn sock;
-        static bool used = false;
-        const char* q = arg;
-        char verb[24] = { 0 };
-        usize vi = 0;
-        while (*q && *q != ' ' && vi + 1 < sizeof(verb)) verb[vi++] = *q++;
-        while (*q == ' ') ++q;
-        if (strcmp(verb, "connect") == 0) {
-            char target[64] = { 0 };
-            usize ti = 0;
-            while (*q && *q != ' ' && ti + 1 < sizeof(target)) target[ti++] = *q++;
-            while (*q == ' ') ++q;
-            u16 port = 0;
-            while (*q >= '0' && *q <= '9') port = (u16)(port * 10 + (u16)(*q++ - '0'));
-            u8 ip[4] = { 10, 0, 2, 2 };
-            int parts = 0; u32 val = 0;
-            for (const char* p = target; *p && parts < 4; ++p) {
-                if (*p >= '0' && *p <= '9') val = val * 10 + (u32)(*p - '0');
-                else { ip[parts++] = (u8)val; val = 0; }
-            }
-            if (parts < 4) ip[parts] = (u8)val;
-            if (!port) port = 80;
-            used = NetTcpConnect(ip, port, &sock);
-            ShellPrint("tcp: connect %u.%u.%u.%u:%u %s (state %s)\\r\\n",
-                       ip[0], ip[1], ip[2], ip[3], (u32)port,
-                       used ? "ok" : "failed", NetTcpState(&sock));
-        } else if (strcmp(verb, "send") == 0) {
-            if (!used || sock.state != TCP_ESTABLISHED) {
-                ShellPrint("tcp: no established connection\\r\\n");
-            } else {
-                usize n = strlen(q);
-                usize sent = NetTcpSend(&sock, (const u8*)q, n);
-                ShellPrint("tcp: sent %u/%u bytes\\r\\n", (u32)sent, (u32)n);
-            }
-        } else if (strcmp(verb, "recv") == 0) {
-            if (!used) { ShellPrint("tcp: no connection\\r\\n"); }
-            else {
-                char buf[1024];
-                usize n = NetTcpRecv(&sock, (u8*)buf, sizeof(buf) - 1, 30);
-                buf[n] = 0;
-                ShellPrint("tcp: recv %u bytes: %s\\r\\n", (u32)n, buf);
-            }
-        } else if (strcmp(verb, "close") == 0) {
-            if (used) NetTcpClose(&sock);
-            used = false;
-            ShellPrint("tcp: closed\\r\\n");
-        } else {
-            ShellPrint("tcp: state %s\\r\\n", used ? NetTcpState(&sock) : "closed");
-        }
     }
     else if (strcmp(cmd, "net") == 0) {
         if (strcmp(arg, "arp") == 0 || strcmp(arg, "udp") == 0) {
@@ -665,29 +325,6 @@ static void run_command(const char* line)
         char out[1024];
         SchedulerDump(out, sizeof(out));
         emit(out);
-    } else if (strcmp(cmd, "taskmgr") == 0) {
-        if (arg && strcmp(arg, "/g") == 0) {
-            // The shell repaints the desktop every frame, so a one-shot GPU
-            // window would be overwritten.  Render the manager panel into the
-            // terminal instead (visible and stable); TaskMgrGui remains for
-            // future window-manager integration.
-            char out[2048];
-            TaskMgrReport(out, sizeof(out));
-            emit(out);
-        } else if (arg && strncmp(arg, "/k", 2) == 0) {
-            const char* p = arg + 2;
-            while (*p == ' ') ++p;
-            u64 id = 0;
-            while (*p >= '0' && *p <= '9') { id = id * 10 + (u64)(*p - '0'); ++p; }
-            if (!id) ShellPrint("taskmgr: usage: taskmgr /k <pid>\n");
-            else ShellPrint("taskmgr: terminate pid=%llu -> %s\n",
-                            (unsigned long long)id,
-                            TaskTerminate(id) ? "OK" : "FAILED");
-        } else {
-            char out[2048];
-            TaskMgrReport(out, sizeof(out));
-            emit(out);
-        }
     } else if (strcmp(cmd, "beep") == 0) {
         u32 hz = 440;
         if (arg[0]) {
@@ -705,16 +342,16 @@ static void run_command(const char* line)
         WmOpen(WM_TERMINAL);
     else if (strcmp(cmd, "sys") == 0)
         WmOpen(WM_SYSTEM);
-    else if (strcmp(cmd, "argus") == 0) {
-        ArgusReset();
-        WmOpen(WM_ARGUS);
-    }
-    else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0) {
-        WebLoad(arg && *arg ? arg : "");
+    else if (strcmp(cmd, "web") == 0 || strcmp(cmd, "browser") == 0)
         WmOpen(WM_BROWSER);
+    else if (strcmp(cmd, "files") == 0 || strcmp(cmd, "explorer") == 0) {
+        // NovaOS 自带的 WM_FILES 面板已被基于 egui 的文件管理器替换。
+        // 找不到新程序时仍回退到内置面板，保证系统可恢复。
+        if (BootFsFileSize("FILEMGR.NVP") || BootFsFileSize("FILEMGR.EXE"))
+            ShellLaunchApp(BootFsFileSize("FILEMGR.NVP") ? "FILEMGR.NVP" : "FILEMGR.EXE", "");
+        else
+            WmOpen(WM_FILES);
     }
-    else if (strcmp(cmd, "files") == 0 || strcmp(cmd, "explorer") == 0)
-        WmOpen(WM_FILES);
     else if (strcmp(cmd, "settings") == 0 || strcmp(cmd, "setting") == 0)
         WmOpen(WM_SETTINGS);
     else if (strcmp(cmd, "start") == 0)
@@ -768,11 +405,6 @@ static void run_command(const char* line)
         for (int i = 0; i < n && i < 64; ++i)
             ShellPrint("  %-28s %8u bytes\n", RamFsName(i), RamFsSize(i));
     }
-    else if (strcmp(cmd, "wifi") == 0 && strcmp(arg, "selftest") == 0) {
-        char buf[256];
-        Wifi80211Selftest(buf, sizeof(buf));
-        ShellPrint("%s\r\n", buf);
-    }
     else if (strcmp(cmd, "wifi") == 0) {
         if (strcmp(arg, "scan") == 0) {
             int n = WifiScan();
@@ -788,10 +420,10 @@ static void run_command(const char* line)
                            (u32)d->classCode);
                 ShellPrint("    MMIO=%p IRQ=%u %s\n",
                            (void*)(usize)d->mmioBase, (u32)d->irqLine,
-                           d->enabled ? "On" : "Off");
+                           d->enabled ? "ENABLED" : "DISABLED");
             }
             if (!nd)
-                ShellPrint("  none (no wireless PCI card)\n");
+                ShellPrint("  none (QEMU demo mode; no wireless PCI card)\n");
         } else if (strcmp(arg, "list") == 0) {
             int n = WifiNetworkCount();
             ShellPrint("Wi-Fi: %d networks\n", n);
@@ -839,8 +471,18 @@ static void run_command(const char* line)
                    (unsigned long long)TimerTicks(), (u32)(TimerTicks() / 100), (u32)(TimerTicks() % 100));
     else if (strcmp(cmd, "run") == 0 || strcmp(cmd, "exec") == 0)
         run_exec(arg);
-    else if (strcmp(cmd, "nvp") == 0)
-        cmd_nvp();
+    else if (strcmp(cmd, "nvp") == 0) {
+        if (!arg[0]) {
+            emit("installed NVP packages:\n");
+            NvpListInstalled();
+        } else if (strncmp(arg, "info ", 5) == 0) {
+            NvpPrintInfo(arg + 5);
+        } else if (strncmp(arg, "run ", 4) == 0) {
+            NvpRunFile(arg + 4);
+        } else {
+            NvpPrintInfo(arg);
+        }
+    }
     else if (strcmp(cmd, "cmd") == 0 || strcmp(cmd, "batch") == 0) {
         if (arg[0])
             run_exec(arg);
@@ -946,14 +588,12 @@ static void run_exec(const char* spec)
         ++i;
     const char* args = spec + i;
 
-    // NovaOS native programs are identified by extension and by their own
-    // magic; they never enter the PE/Win32 code path.
-    if (ends_with_ci(path, ".NVP")) {
-        NvpRunFile(path);
-        return;
-    }
     if (ends_with_ci(path, ".EXE")) {
         PeRunFile(path);
+        return;
+    }
+    if (ends_with_ci(path, ".NVP")) {
+        NvpRunFile(path);
         return;
     }
     if (ends_with_ci(path, ".CMD") || ends_with_ci(path, ".BAT")) {
@@ -961,16 +601,14 @@ static void run_exec(const char* spec)
         return;
     }
 
-    // Unknown extension: sniff the on-disk signature.  NVP is tested first so
-    // a native image can never be misrouted into PeRunFile.
-    if (FsFileSize(path) >= 8) {
-        u8 sig[8];
-        usize n = FsReadFile(path, (char*)sig, sizeof(sig));
-        if (n >= 8 && NvpIsImage(sig, n)) {
-            NvpRunFile(path);
-            return;
-        }
-        if (n >= 2 && sig[0] == 'M' && sig[1] == 'Z') {
+    // Unknown extension: sniff the NVP / MZ signature, otherwise treat as a script.
+    if (NvpIsPackage(path)) {
+        NvpRunFile(path);
+        return;
+    }
+    if (FsFileSize(path) >= 2) {
+        u8 sig[2];
+        if (FsReadFile(path, (char*)sig, sizeof(sig)) >= 2 && sig[0] == 'M' && sig[1] == 'Z') {
             PeRunFile(path);
             return;
         }
@@ -1137,6 +775,15 @@ void ShellLaunchApp(const char* exe, const char* arg)
 {
     if (!exe || !*exe) return;
     PeSetArg(arg ? arg : "");
+    usize len = 0;
+    while (exe[len]) ++len;
+    if (len >= 4 && (exe[len - 4] == '.') &&
+        (exe[len - 3] == 'N' || exe[len - 3] == 'n') &&
+        (exe[len - 2] == 'V' || exe[len - 2] == 'v') &&
+        (exe[len - 1] == 'P' || exe[len - 1] == 'p')) {
+        NvpRunFile(exe);
+        return;
+    }
     PeRunFile(exe);
 }
 
@@ -1147,12 +794,12 @@ void ShellInit()
     g_lastDraw = 0;
     g_commandCount = 0;
     // Install the default dark glass palette; Settings can swap to light.
-    uiUseDarkPalette(design::accent());
+    uiUseDarkPalette(GpuColor(60, 150, 235));
     RamFsInit();
     // Seed a couple of starter documents so the file manager has writable
     // content to open on first boot.
     RamFsWriteText("README.TXT",
-        "NovaOS 64-bit\n"
+        "Welcome to NovaOS!\n"
         "This file lives on the writable RAM drive.\n"
         "Open it with Notepad from the file manager.\n");
     WmInit((int)GpuWidth(), (int)GpuHeight());
@@ -1189,7 +836,7 @@ static void layout_init()
     GpuSetSmallFont(true);
     g_fontH = GpuTextHeight(1);
     g_fontW = GpuTextWidth("M", 1);
-    g_pad = g_compact ? design::S2 : design::S5;
+    g_pad = g_compact ? 10 : 20;
     g_lineH = g_fontH + 4;
 }
 
@@ -1207,287 +854,109 @@ static void draw_terminal(int x, int y, int w, int h)
     int first = g_lineCount > visible ? g_lineCount - visible : 0;
     for (int i = first; i < g_lineCount; ++i) {
         GpuDrawText(g_lines[i], textX, textY + (i - first) * g_lineH,
-                    design::text());
+                    GpuColor(210, 232, 246));
     }
     int promptY = y + h - inputH - g_pad / 2;
     if (promptY < textY) promptY = textY;
     GpuFillRoundRectAlpha(textX - 8, promptY - 4, w - 2 * g_pad, inputH,
-                          design::S2, design::ink1(), 200);
-    GpuDrawText("nova>", textX, promptY, design::textDim());
+                          g_compact ? 8 : 12, GpuColor(10, 26, 38), 200);
+    GpuDrawText("nova>", textX, promptY, GpuColor(100, 240, 190));
     char input[132];
     usize n = 0;
     for (int i = 0; i < g_inputLen && n < 120; ++i)
         input[n++] = g_input[i];
     input[n] = 0;
     int promptW = GpuTextWidth("nova>") + g_fontW;
-    GpuDrawText(input, textX + promptW, promptY, design::text());
+    GpuDrawText(input, textX + promptW, promptY, GpuColor(255, 255, 255));
     if ((TimerTicks() / 25) & 1)
         GpuFillRect(textX + promptW + (int)n * g_fontW, promptY + 2,
-                    design::S2, g_fontH - 4, design::accent());
+                    g_compact ? 7 : 12, g_fontH - 4, GpuColor(110, 235, 190));
     GpuResetClip();
-}
-
-// ---------------------------------------------------------------------------
-// Widget grid: compact rounded cards, one metric per card.  The visual
-// language is a dense widget board — a quiet card surface, a small label, one
-// large value, and a tiny bar or sparkline where a trend is meaningful.
-// Colours live inside the cards (content); the chrome stays neutral.
-// ---------------------------------------------------------------------------
-static u32 g_memHistory[24];
-static u32 g_taskHistory[24];
-static u64 g_widgetTick = ~0ULL;
-static int g_widgetHistoryAt = 0;
-
-static void widget_card(int x, int y, int w, int h, const char* label, u32 dot)
-{
-    GpuFillRoundRect(x, y, w, h, design::S3, design::ink2());
-    GpuDrawRoundRectAlpha(x, y, w, h, design::S3, design::hairline(), 24, 1);
-    if (dot)
-        GpuFillCircle(x + w - design::S4, y + design::S4, 3, dot);
-    GpuDrawText(label, x + design::S3, y + design::S2, design::textMuted());
-}
-
-static void widget_value(int x, int y, const char* value, int scale = 1,
-                         int maxW = 0)
-{
-    // Values start below the small label.  Long subsystem strings are clipped
-    // to the card so neighbouring cards never get painted over.
-    char clipped[128];
-    usize n = 0;
-    const int limit = maxW > 0 ? maxW - design::S4 : 0;
-    while (value[n] && n < sizeof(clipped) - 4) {
-        clipped[n] = value[n];
-        if (limit) {
-            clipped[n + 1] = 0;
-            if (GpuTextWidth(clipped, scale) > limit) {
-                if (n > 3) {
-                    clipped[n - 2] = '.';
-                    clipped[n - 1] = '.';
-                    clipped[n] = '.';
-                    clipped[n + 1] = 0;
-                } else {
-                    clipped[n] = 0;
-                }
-                break;
-            }
-        }
-        ++n;
-    }
-    clipped[n < sizeof(clipped) - 1 ? n : sizeof(clipped) - 1] = 0;
-    GpuDrawText(clipped, x + design::S3, y + design::S3 + design::S3,
-                design::text(), scale);
-}
-
-static void widget_bar(int x, int y, int w, int pct, u32 color)
-{
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    GpuFillRoundRect(x + design::S3, y, w - design::S4, design::S1,
-                     design::S1 / 2, design::ink4());
-    if (pct)
-        GpuFillRoundRect(x + design::S3, y,
-                         (w - design::S4) * pct / 100, design::S1,
-                         design::S1 / 2, color);
-}
-
-static void widget_spark(int x, int y, int w, int h, const u32* values, int n,
-                         u32 color)
-{
-    if (n < 2) return;
-    int px = x + design::S3;
-    int pw = w - design::S4;
-    int lastY = 0;
-    for (int i = 0; i < n; ++i) {
-        int v = (int)values[i] > 100 ? 100 : (int)values[i];
-        int yy = y + h - design::S2 - (h - design::S4) * v / 100;
-        int xx = px + pw * i / (n - 1);
-        if (i) GpuDrawLine(px + pw * (i - 1) / (n - 1), lastY, xx, yy, color);
-        lastY = yy;
-    }
 }
 
 static void draw_system_panel(int x, int y, int w, int h)
 {
     char cpu[96];
     cpu_brand(cpu);
+    int yy = y + g_pad;
+    int rowH = g_fontH + (g_compact ? 8 : 14);
+    int labelW = g_compact ? 92 : 150;
     GpuSetClip(x + 2, y + 2, w - 4, h - 4);
-
-    u64 tick = TimerTicks();
-    if (tick - g_widgetTick >= 100 || g_widgetHistoryAt == 0) {
-        g_widgetTick = tick;
-        for (int i = 23; i > 0; --i) {
-            g_memHistory[i] = g_memHistory[i - 1];
-            g_taskHistory[i] = g_taskHistory[i - 1];
-        }
-        g_memHistory[0] = (u32)(HeapUsed() * 100 / HeapCapacity());
-        g_taskHistory[0] = (u32)(TaskCount() * 8);
-        ++g_widgetHistoryAt;
+    const char* labels[7] = { "CPU", "MEMORY", "DISPLAY", "AUDIO", "STORAGE", "FILESYSTEM", "SCHEDULER" };
+    char values[7][256];
+    format(values[0], sizeof(values[0]), "%s", cpu);
+    format(values[1], sizeof(values[1]), "%u MB RAM, %u/%u KB heap used",
+           SystemMemoryMb(), (u32)(HeapUsed() / 1024), (u32)(HeapCapacity() / 1024));
+    format(values[2], sizeof(values[2]), "%ux%u (%ux%u UI)", GpuNativeWidth(),
+           GpuNativeHeight(), GpuWidth(), GpuHeight());
+    format(values[3], sizeof(values[3]), "%s", AudioReady() ? AudioDeviceName() : "none");
+    format(values[4], sizeof(values[4]), "%s", AtaDriveModel());
+    format(values[5], sizeof(values[5]), "%s", FsSource());
+    format(values[6], sizeof(values[6]), "%d tasks, %llu ticks", TaskCount(),
+           (unsigned long long)TimerTicks());
+    for (int i = 0; i < 7 && yy + rowH < y + h; ++i) {
+        GpuFillRoundRect(x + g_pad, yy - 4, labelW, g_fontH + (g_compact ? 6 : 10),
+                         g_compact ? 5 : 8, GpuColor(18, 52, 76));
+        GpuDrawText(labels[i], x + g_pad + (g_compact ? 6 : 10), yy,
+                    GpuColor(120, 225, 255));
+        GpuDrawText(values[i], x + g_pad + labelW + (g_compact ? 10 : 14), yy,
+                    GpuColor(220, 238, 250));
+        yy += rowH;
     }
-
-    const int pad = design::S4;
-    const int gap = design::S3;
-    int cols = w >= 880 ? 4 : (w >= 560 ? 3 : 2);
-    int wantRows = (h - pad * 2 + gap) / (design::S8 + gap + design::S4);
-    if (wantRows < 3) wantRows = 3;
-    if (wantRows > 8) wantRows = 8;
-    int ch = (h - pad * 2 - gap * (wantRows - 1)) / wantRows;
-    if (ch < 64) ch = 64;
-    int cw = (w - pad * 2 - gap * (cols - 1)) / cols;
-    int maxCards = cols * wantRows;
-    int placed = 0;
-    int col = 0;
-    int yy = y + pad;
-    int n = g_widgetHistoryAt < 24 ? g_widgetHistoryAt : 24;
-    char buf[256];
-
-    auto put = [&](const char* label, const char* value, u32 dot,
-                   const u32* spark, u32 sparkColor) {
-        if (placed >= maxCards) return;
-        int cx = x + pad + col * (cw + gap);
-        widget_card(cx, yy, cw, ch, label, dot);
-        widget_value(cx, yy, value, 1, cw);
-        if (spark)
-            widget_spark(cx, yy + ch - design::S6, cw, design::S5,
-                         spark, n, sparkColor);
-        if (++col >= cols) { col = 0; yy += ch + gap; }
-        ++placed;
-    };
-
-    // Clock: larger value, date underneath.
-    {
-        if (placed >= maxCards) goto done;
-        int cx = x + pad + col * (cw + gap);
-        widget_card(cx, yy, cw, ch, "Local time", design::accent());
-        SystemTime now;
-        SystemClockNow(&now);
-        format(buf, sizeof(buf), "%02u:%02u:%02u", (u32)now.hour,
-               (u32)now.minute, (u32)now.second);
-        widget_value(cx, yy, buf, 1, cw);
-        format(buf, sizeof(buf), "%04u/%02u/%02u", (u32)now.year,
-               (u32)now.month, (u32)now.day);
-        GpuDrawText(buf, cx + design::S3, yy + ch - g_fontH - design::S2,
-                    design::textDim());
-        if (++col >= cols) { col = 0; yy += ch + gap; }
-        ++placed;
+    yy += g_compact ? 6 : 12;
+    GpuDrawText("RUNNING TASKS", x + g_pad, yy, GpuColor(120, 240, 190));
+    yy += rowH;
+    char tasks[1024];
+    SchedulerDump(tasks, sizeof(tasks));
+    const char* p = tasks;
+    while (*p && yy < y + h - g_fontH) {
+        const char* e = p;
+        while (*e && *e != '\n') ++e;
+        usize len = (usize)(e - p);
+        char line[256];
+        if (len >= sizeof(line)) len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        GpuFillCircle(x + g_pad + 8, yy + g_fontH / 2, g_compact ? 3 : 5,
+                      GpuColor(90, 220, 160));
+        GpuDrawText(line, x + g_pad + (g_compact ? 20 : 26), yy,
+                    GpuColor(195, 220, 240));
+        yy += g_compact ? 22 : 30;
+        p = *e ? e + 1 : e;
     }
-
-    format(buf, sizeof(buf), "%u/%u MB", (u32)(HeapUsed() / 1024),
-           (u32)(HeapCapacity() / 1024));
-    put("Memory", buf, design::accent(), g_memHistory, design::accent());
-    format(buf, sizeof(buf), "%d tasks", TaskCount());
-    put("CPU", buf, design::good(), g_taskHistory, design::good());
-    format(buf, sizeof(buf), "%ux%u", GpuNativeWidth(), GpuNativeHeight());
-    put("Display", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%s", AudioReady() ? AudioDeviceName() : "none");
-    put("Audio", buf, AudioReady() ? design::good() : design::textMuted(), nullptr, 0);
-    format(buf, sizeof(buf), "%s", AtaDriveModel());
-    put("Storage", buf[0] ? buf : "not detected", 0, nullptr, 0);
-    format(buf, sizeof(buf), "%s", FsSource());
-    put("File system", buf, 0, nullptr, 0);
-    WifiStatusText(buf, sizeof(buf));
-    put("Network", buf, WifiIsConnected() ? design::good() : design::textMuted(),
-        nullptr, 0);
-    format(buf, sizeof(buf), "%llu s", (unsigned long long)(tick / 100));
-    put("Uptime", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%s", GpuDriverName());
-    put("GPU driver", buf, design::accent(), nullptr, 0);
-    format(buf, sizeof(buf), "%ux%u UI", GpuWidth(), GpuHeight());
-    put("UI surface", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%u MB RAM", SystemMemoryMb());
-    put("Physical RAM", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%llu ticks", (unsigned long long)tick);
-    put("Scheduler", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "ring 0 / long mode");
-    put("Privilege", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%s", cpu);
-    put("Processor", buf, 0, nullptr, 0);
-
-    // Second screen of cards: firmware, drivers and live subsystem state.
-    NetStatus(buf, sizeof(buf));
-    put("Ethernet", buf[0] ? buf : "not detected", 0, nullptr, 0);
-    DrvInfo(buf, sizeof(buf));
-    put("Drivers", buf, 0, nullptr, 0);
-    VirtioSummary(buf, sizeof(buf));
-    put("VirtIO", buf, VirtioGpuReady() ? design::good() : design::textMuted(),
-        nullptr, 0);
-    format(buf, sizeof(buf), "%u MiB", (u32)(HeapUsed() / 1048576));
-    put("Heap used", buf, design::accent(), nullptr, 0);
-    format(buf, sizeof(buf), "%u MiB", (u32)(HeapCapacity() / 1048576));
-    put("Heap limit", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "0x%p", (void*)(usize)GpuFbPhys());
-    put("Framebuffer", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%u B/row", GpuPitch());
-    put("Scanline pitch", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%d GOP modes", GopModeCount());
-    put("Firmware modes", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "mode %d", GopModeChosen());
-    put("Mode selected", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%s", FsReady() ? "ready" : "offline");
-    put("File system", buf, FsReady() ? design::good() : design::bad(), nullptr, 0);
-    put("RAM disk", RamFsReady() ? "ready" : "offline",
-        RamFsReady() ? design::good() : design::bad(), nullptr, 0);
-    format(buf, sizeof(buf), "%d lines", g_lineCount);
-    put("Shell history", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%d windows", WmCount());
-    put("Window manager", buf, 0, nullptr, 0);
-    format(buf, sizeof(buf), "%d animations", uiAnyAnimating() ? 1 : 0);
-    put("Animations", buf, 0, nullptr, 0);
-    put("Night light", SettingsNightLight() ? "on" : "off",
-        SettingsNightLight() ? design::warn() : 0, nullptr, 0);
-    format(buf, sizeof(buf), "%llu cmds", (unsigned long long)g_commandCount);
-    put("Commands", buf, 0, nullptr, 0);
-    put("Power state", "no battery data", 0, nullptr, 0);
-
-done:
     GpuResetClip();
 }
 
 static void draw_browser(int x, int y, int w, int h)
 {
-    static bool webReady = false;
-    if (!webReady) { WebLoad(""); webReady = true; }
-
-    int barH = g_fontH + (g_compact ? design::S2 : design::S4);
+    int barH = g_fontH + (g_compact ? 10 : 14);
+    GpuSetClip(x + 2, y + 2, w - 4, h - 4);
     GpuFillRoundRect(x + g_pad, y + g_pad, w - 2 * g_pad, barH,
-                     design::S2, design::ink2());
-    GpuDrawText(WebUrl(), x + g_pad + design::S2,
-                y + g_pad + (barH - g_fontH) / 2, design::text());
-    const char* tag = WebExternal() ? "HTML/CSS file" : "HTML/CSS";
-    int tagW = GpuTextWidth(tag);
-    GpuDrawText(tag, x + w - g_pad - tagW - design::S2,
-                y + g_pad + (barH - g_fontH) / 2, design::textMuted());
-
-    int cx = x + g_pad;
-    int cy = y + g_pad + barH + 6;
-    int cw = w - 2 * g_pad;
-    int ch = h - (cy - y) - g_pad;
-    if (cw < 64 || ch < 32) return;
-
-    WebEnsureLayout(cw);
-    int maxScroll = WebContentHeight() - ch;
+                     g_compact ? 5 : 8, GpuColor(8, 30, 46));
+    GpuDrawText("nova://home", x + g_pad + (g_compact ? 8 : 12),
+                y + g_pad + (barH - g_fontH) / 2, GpuColor(120, 235, 210));
+    int tagW = GpuTextWidth("HTML/CSS");
+    GpuDrawText("HTML/CSS", x + w - g_pad - tagW - (g_compact ? 8 : 12),
+                y + g_pad + (barH - g_fontH) / 2, GpuColor(150, 180, 205));
+    y += g_pad + barH + 6;
+    h -= g_pad * 2 + barH + 6;
+    int totalLines = HtmlLineCount(g_htmlBlocks, g_htmlCount, w - 2 * g_pad);
+    int visible = h / g_lineH;
+    if (visible < 1) visible = 1;
+    int maxScroll = totalLines - visible;
     if (maxScroll < 0) maxScroll = 0;
     if (g_browserScroll > maxScroll) g_browserScroll = maxScroll;
     if (g_browserScroll < 0) g_browserScroll = 0;
-
-    WebPaint(cx, cy, cw, ch, g_browserScroll);
-
-    // Scrollbar.
-    if (maxScroll > 0) {
-        int trackX = cx + cw - 4;
-        GpuFillRect(trackX, cy, 3, ch, design::ink2());
-        int total = WebContentHeight();
-        int th = ch * ch / total;
-        if (th < 24) th = 24;
-        int ty = cy + (ch - th) * g_browserScroll / maxScroll;
-        GpuFillRect(trackX, ty, 3, th, design::accent());
-    }
+    HtmlRender(g_htmlBlocks, g_htmlCount, x + g_pad + 4, y,
+               w - 2 * g_pad - 4, h, g_browserScroll, g_lineH);
+    GpuResetClip();
 }
 
 // Wi-Fi settings panel: device list, signal bars and clickable networks.
 static int wifi_rows(int w, int h)
 {
     (void)w;
-    int row = g_compact ? 28 : 40;
+    int row = g_compact ? 26 : 38;
     int rows = (h - 2 * g_pad - (g_compact ? 80 : 110)) / row;
     return rows > WifiNetworkCount() ? WifiNetworkCount() : rows;
 }
@@ -1497,29 +966,31 @@ static void draw_wifi(int x, int y, int w, int h, int mx, int my)
     GpuSetClip(x + 2, y + 2, w - 4, h - 4);
     char status[256];
     WifiStatusText(status, sizeof(status));
-    GpuDrawText(status, x + g_pad, y + g_pad, design::text());
+    GpuDrawText(status, x + g_pad, y + g_pad,
+                GpuColor(190, 225, 250));
     char line[256];
     if (WifiHardwarePresent()) {
         const WifiDevice* dev = WifiDeviceAt(0);
-        format(line, sizeof(line), "Adapter: %s [%04x:%04x]", dev->name,
+        format(line, sizeof(line), "ADAPTER: %s [%04x:%04x]", dev->name,
                (u32)dev->vendor, (u32)dev->device);
     } else {
-        format(line, sizeof(line), "Adapter: none");
+        format(line, sizeof(line), "ADAPTER: QEMU demo (no wireless card)");
     }
-    GpuDrawText(line, x + g_pad, y + g_pad + g_lineH, design::textDim());
+    GpuDrawText(line, x + g_pad, y + g_pad + g_lineH,
+                GpuColor(150, 180, 205));
     char assoc[128];
     if (WifiIsConnected())
-        format(assoc, sizeof(assoc), "Connected: %s (%d/4)",
+        format(assoc, sizeof(assoc), "CONNECTED: %s (%d/4)",
                WifiCurrentSsid(), WifiSignalBars());
     else
-        format(assoc, sizeof(assoc), "Not connected");
+        format(assoc, sizeof(assoc), "NOT CONNECTED");
     GpuDrawText(assoc, x + g_pad, y + g_pad + g_lineH * 2,
-                WifiIsConnected() ? design::good() : design::textMuted());
-    GpuFillRect(x + g_pad, y + g_pad + g_lineH * 3 - design::S1, w - 2 * g_pad, 1,
-                design::ink3());
+                WifiIsConnected() ? GpuColor(120, 235, 180) : GpuColor(200, 160, 120));
+    GpuFillRect(x + g_pad, y + g_pad + g_lineH * 3 - 4, w - 2 * g_pad, 1,
+                GpuColor(50, 80, 100));
 
-    int rowH = g_compact ? 28 : 40;
-    int y0 = y + g_pad + g_lineH * 3 + design::S2;
+    int rowH = g_compact ? 26 : 38;
+    int y0 = y + g_pad + g_lineH * 3 + 6;
     int rows = wifi_rows(w, h);
     for (int i = 0; i < rows; ++i) {
         const WifiNetwork* net = WifiNetworkAt(i);
@@ -1528,39 +999,30 @@ static void draw_wifi(int x, int y, int w, int h, int mx, int my)
         bool hover = mx >= x + g_pad - 6 && mx < x + w - g_pad + 6 &&
                      my >= ry - 4 && my < ry + rowH - 6;
         if (net->connected)
-            GpuFillRoundRect(x + g_pad - 8, ry - design::S1, w - 2 * g_pad + design::S4,
-                             rowH - design::S1, design::S2, design::ink2());
+            GpuFillRoundRect(x + g_pad - 8, ry - 4, w - 2 * g_pad + 16,
+                             rowH - 2, 6, GpuColor(20, 64, 52));
         else if (hover)
-            GpuFillRoundRect(x + g_pad - 8, ry - design::S1, w - 2 * g_pad + design::S4,
-                             rowH - design::S1, design::S2, design::ink3());
+            GpuFillRoundRect(x + g_pad - 8, ry - 4, w - 2 * g_pad + 16,
+                             rowH - 2, 6, GpuColor(36, 54, 70));
 
         // Signal arcs.
         int sx = x + g_pad, sy = ry + (rowH - g_fontH) / 2 + g_fontH - 4;
         for (int b = 0; b < 4; ++b) {
-            u32 col = b < net->signal ? design::accent() : design::ink3();
+            u32 col = b < net->signal ? GpuColor(120, 225, 180) : GpuColor(60, 75, 85);
             int rr = 2 + b * 3;
             GpuDrawRect(sx - rr, sy - rr, rr * 2, rr, col, 1);
         }
         char label[80];
         format(label, sizeof(label), "%c %s", net->connected ? '*' : ' ', net->ssid);
-        GpuDrawText(label, sx + design::S5, ry, design::text());
+        GpuDrawText(label, sx + 20, ry, GpuColor(222, 235, 245));
         char detail[32];
         format(detail, sizeof(detail), "%s ch%d", net->secured ? "WPA" : "OPEN",
                net->channel);
         int dw = GpuTextWidth(detail);
-        GpuDrawText(detail, x + w - g_pad - dw, ry, design::textDim());
+        GpuDrawText(detail, x + w - g_pad - dw, ry, GpuColor(150, 180, 205));
     }
-    if (rows == 0) {
-        GpuDrawText(WifiHardwarePresent()
-                        ? "Adapter found - scan driver not implemented"
-                        : "No wireless adapter installed",
-                    x + g_pad, y0, design::textDim());
-        GpuDrawText("Wi-Fi is unavailable on this system", x + g_pad,
-                    y + h - g_fontH - g_pad / 2, design::textMuted());
-    } else {
-        GpuDrawText("Click a network to connect", x + g_pad,
-                    y + h - g_fontH - g_pad / 2, design::textMuted());
-    }
+    GpuDrawText("Click a network to connect", x + g_pad,
+                y + h - g_fontH - g_pad / 2, GpuColor(140, 170, 195));
     GpuResetClip();
 }
 
@@ -1572,10 +1034,6 @@ static void content_click(int kind, int mx, int my)
     }
     if (kind == WM_SETTINGS) {
         SettingsClick(mx, my);
-        return;
-    }
-    if (kind == WM_ARGUS) {
-        ArgusClick(kind, mx, my);
         return;
     }
     if (kind != WM_WIFI)
@@ -1619,21 +1077,18 @@ static void paint_content(int kind, int x, int y, int w, int h, int mx, int my)
         FilesDraw(x, y, w, h, mx, my);
     else if (kind == WM_SETTINGS)
         SettingsDraw(x, y, w, h, mx, my);
-    else if (kind == WM_ARGUS)
-        ArgusDraw(x, y, w, h, mx, my);
     else if (kind == WM_3D) {
         float yaw = (float)((TimerTicks() / 3) & 63) * 0.09817f;
         float pitch = 0.45f + (float)((TimerTicks() / 7) & 31) * 0.0196f;
         Gfx3dRender(x + 2, y + 2, w - 4, h - 4, yaw, pitch);
-        int boxH = g_fontH + (g_compact ? design::S2 : design::S3);
+        int boxH = g_fontH + (g_compact ? 8 : 12);
         GpuFillRoundRect(x + g_pad, y + h - boxH - g_pad, w - 2 * g_pad, boxH,
-                         design::S2, design::ink1());
+                         g_compact ? 5 : 8, GpuColor(8, 26, 42));
         char fps[128];
-        format(fps, sizeof(fps), "Frames: %u   Z-buffer: on   %ux%u",
+        format(fps, sizeof(fps), "FRAMES %u   Z-BUFFER ON   %ux%u",
                Gfx3dFrames(), (u32)(w - 4), (u32)(h - 4));
-        GpuDrawText(fps, x + g_pad + design::S2,
-                    y + h - boxH - g_pad + (boxH - g_fontH) / 2,
-                    design::textDim());
+        GpuDrawText(fps, x + g_pad + 8, y + h - boxH - g_pad + (boxH - g_fontH) / 2,
+                    GpuColor(140, 230, 255));
     }
 }
 
@@ -1653,7 +1108,7 @@ struct TaskButton {
 static int  g_btnAnim[TB_MAX] = { 0 };
 static bool g_btnAnimating = false;
 static const char* k_btnLabels[TB_MAX] = {
-    "开始", "搜索", "终端", "文件", "设置", "浏览器", "Wi-Fi", "监视器", "Argus", "3D", "电源"
+    "开始", "搜索", "终端", "文件", "设置", "浏览器", "Wi-Fi", "监视器", "3D", "电源"
 };
 
 // Shared dock geometry.  Layout, drawing and hit-testing all read this so a
@@ -1665,25 +1120,25 @@ struct DockGeom {
 static DockGeom g_dock = { 0 };
 
 // Grouping drives the 1px separators: launcher+tray-ish actions | apps | power.
-static int dock_group(int i) { return i <= 1 ? 0 : (i <= 9 ? 1 : 2); }
+static int dock_group(int i) { return i <= 1 ? 0 : (i <= 8 ? 1 : 2); }
 
 static int taskbar_buttons(TaskButton* buttons)
 {
     int barH = WmTaskbarHeight();
     // Lume proportions: tiles nearly fill the pill, gaps are tight.
-    int tile = g_compact ? 40 : 48;
-    int gap  = g_compact ? design::S1 : design::S2;
-    int sep  = g_compact ? design::S3 : design::S4;
-    int padX = g_compact ? design::S2 : design::S3;
-    int padY = design::S2;
+    int tile = g_compact ? 38 : 50;
+    int gap  = g_compact ? 4  : 6;
+    int sep  = g_compact ? 13 : 17;
+    int padX = g_compact ? 9  : 12;
+    int padY = g_compact ? 6  : 9;
     int pillH = tile + padY * 2;
     int pillY = g_lh - barH + (barH - pillH) / 2;
 
     // kind codes: 100 = search, 101 = power, 200 = start menu
     static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_SETTINGS,
-                                 WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_ARGUS, WM_3D, 101 };
-    static const char* tips[] = { "Start", "Search", "Terminal", "Files", "Settings",
-                                  "Web", "Wi-Fi", "System", "Argus", "3D", "Power" };
+                                 WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_3D, 101 };
+    static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "SETTINGS",
+                                  "WEB", "WIFI", "SYSTEM", "3D", "PWR" };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
 
     int inner = 0;
@@ -1740,13 +1195,6 @@ static void task_icon(int kind, int x, int y, int size)
         GpuDrawRect(cx - r, cy - 2, r * 2, 4, c, 2);
         return;
     }
-    if (kind == WM_ARGUS) {              // Argus: the eye
-        int cx = x + size / 2, cy = y + size / 2, r = size / 3;
-        GpuFillCircle(cx, cy, r, GpuColor(255, 255, 255));
-        GpuFillCircle(cx, cy, r * 2 / 3, GpuColor(20, 23, 29));
-        GpuFillCircle(cx, cy, r / 3, design::accent());
-        return;
-    }
     int id = ICON_GRID;
     switch (kind) {
     case 200:         id = ICON_GRID;     break;
@@ -1782,15 +1230,15 @@ static void draw_taskbar(int mx, int my)
     GpuBlurRect(pillX, pillY, pillW, pillH, pillR);
     GpuFillRoundRectAlpha(pillX, pillY, pillW, pillH, pillR, t.window, 98);
     GpuDrawRoundRectAlpha(pillX, pillY, pillW, pillH, pillR,
-                          design::hairline(), 40, 1);
-    GpuTopHighlight(pillX, pillY, pillW, pillR, design::hairline(), 24);
+                          t.hairlineBright, 78, 1);
+    GpuTopHighlight(pillX, pillY, pillW, pillR, GpuColor(255, 255, 255), 62);
 
     // Group separators (1px bright hairline, vertically inset).
     for (int i = 1; i < nb; ++i) {
         if (dock_group(i) == dock_group(i - 1)) continue;
         int sx = (buttons[i - 1].x + buttons[i - 1].w + buttons[i].x) / 2;
-        int sh = pillH - design::S6;
-        GpuFillRectAlpha(sx, pillY + design::S3, 1, sh, design::hairline(), 32);
+        int sh = pillH - 22;
+        GpuFillRectAlpha(sx, pillY + 11, 1, sh, GpuColor(255, 255, 255), 54);
     }
 
     for (int i = 0; i < nb; ++i) {
@@ -1806,9 +1254,9 @@ static void draw_taskbar(int mx, int my)
         // Dark glass chip — the artwork on top carries the colour.
         u32 chip = hover ? t.surfaceHover : t.surface;
         GpuFillRoundRectAlpha(tx, ty, ts, ts, rr, chip, hover ? 230 : 152);
-        GpuTopHighlight(tx, ty, ts, rr, design::hairline(), hover ? 48 : 24);
-        GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, design::hairline(),
-                              hover ? 64 : 32, 1);
+        GpuTopHighlight(tx, ty, ts, rr, GpuColor(255, 255, 255), hover ? 92 : 44);
+        GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, GpuColor(255, 255, 255),
+                              hover ? 112 : 50, 1);
 
         int isz = ts * 78 / 100;
         task_icon(b.kind, tx + (ts - isz) / 2, ty + (ts - isz) / 2, isz);
@@ -1816,25 +1264,25 @@ static void draw_taskbar(int mx, int my)
         // Soft mirrored sheen under the chip (fake reflection, 4 rows).
         for (int k = 0; k < 4; ++k)
             GpuFillRectAlpha(tx + 3 + k, ty + ts + k, ts - 6 - k * 2, 1,
-                             design::hairline(), (u8)(12 - k * 3));
+                             GpuColor(186, 206, 232), (u8)(24 - k * 6));
 
         // Running indicator: tiny dot below the pill, like Lume.
         if (active)
-            GpuFillCircle(b.x + b.w / 2, pillY + pillH + design::S1, 2,
-                          design::accent());
+            GpuFillCircle(b.x + b.w / 2, pillY + pillH + 4, 2,
+                          GpuColor(255, 255, 255));
 
         // Hover label floating above the dock.
         if (hk > 0.15f) {
             const char* lbl = k_btnLabels[i];
             int tw = GpuTextWidth(lbl);
-            int tipW = tw + design::S4, tipH = GpuTextHeight() + design::S2;
+            int tipW = tw + 18, tipH = GpuTextHeight() + 8;
             int tipX = b.x + b.w / 2 - tipW / 2;
-            int tipY = pillY - tipH - design::S2;
+            int tipY = pillY - tipH - 7;
             GpuFillRoundRectAlpha(tipX, tipY, tipW, tipH, tipH / 2, t.surface,
                                   (u8)((int)(hk * 240)));
             GpuDrawRoundRectAlpha(tipX, tipY, tipW, tipH, tipH / 2,
                                   t.hairlineBright, (u8)((int)(hk * 90)), 1);
-            GpuDrawText(lbl, tipX + design::S2, tipY + design::S1, t.text);
+            GpuDrawText(lbl, tipX + 9, tipY + 4, t.text);
         }
     }
 
@@ -1849,9 +1297,9 @@ static void draw_taskbar(int mx, int my)
            (u32)now.month, (u32)now.day);
 
     int icoS   = g_compact ? 16 : 20;
-    int gapIco = g_compact ? design::S2 : design::S3;
-    int padT   = g_compact ? design::S4 : design::S5;
-    int gapT   = g_compact ? design::S3 : design::S4;
+    int gapIco = g_compact ? 8  : 11;
+    int padT   = g_compact ? 14 : 18;
+    int gapT   = g_compact ? 11 : 15;
     int clockW = GpuTextWidth(clock);
     int dateW  = GpuTextWidth(date);
     int infoW  = clockW > dateW ? clockW : dateW;
@@ -1863,8 +1311,8 @@ static void draw_taskbar(int mx, int my)
     GpuBlurRect(trayX, pillY, trayW, pillH, pillR);
     GpuFillRoundRectAlpha(trayX, pillY, trayW, pillH, pillR, t.window, 98);
     GpuDrawRoundRectAlpha(trayX, pillY, trayW, pillH, pillR,
-                          design::hairline(), 40, 1);
-    GpuTopHighlight(trayX, pillY, trayW, pillR, design::hairline(), 24);
+                          t.hairlineBright, 78, 1);
+    GpuTopHighlight(trayX, pillY, trayW, pillR, GpuColor(255, 255, 255), 62);
 
     int cx = trayX + padT;
     int cy = pillY + pillH / 2;
@@ -1886,18 +1334,15 @@ static void draw_taskbar(int mx, int my)
     GpuFillRect(cx + 11, cy + 3, 1, 4, t.textDim);
     cx += icoS + gapIco;
 
-    // Battery: outline and cap only.  No ACPI EC/_BST driver exists yet, so the
-    // gauge is drawn empty with a slash instead of inventing a charge level
-    // (the old code painted a fixed 70% on every machine).
+    // Battery: outline, cap and a 70% charge bar.
     int bw = g_compact ? 18 : 22, bh = g_compact ? 9 : 11;
     GpuDrawRect(cx, cy - bh / 2, bw, bh, t.textDim, 1);
     GpuFillRect(cx + bw, cy - 2, 2, 4, t.textDim);
-    GpuFillRect(cx + 2, cy - 1, bw - 4, 2, uiAlpha(t.textMuted, 140));
+    GpuFillRect(cx + 2, cy - bh / 2 + 2, (bw - 4) * 7 / 10, bh - 4, t.text);
 
     // Hairline divider, then the two-line clock.
     int sepX = trayX + padT + iconsW + gapT;
-    GpuFillRectAlpha(sepX, pillY + design::S3, 1, pillH - design::S6,
-                     design::hairline(), 32);
+    GpuFillRectAlpha(sepX, pillY + 12, 1, pillH - 24, GpuColor(255, 255, 255), 54);
 
     int lineH = GpuTextHeight();
     int textX = sepX + gapT;
@@ -2021,6 +1466,9 @@ static void handle_click(int mx, int my)
                 StartMenuToggle();
             } else if (b.kind == 101) {
                 PowerShutdown();
+            } else if (b.kind == WM_FILES) {
+                // 任务栏文件夹图标启动新的 egui 文件管理器。
+                ShellLaunchApp(BootFsFileSize("FILEMGR.EXE") ? "FILEMGR.EXE" : "FILEMGR.NVP", "");
             } else if (b.kind < 100) {
                 int idx = WmIndexByKind(b.kind);
                 if (idx >= 0 && WmAt(idx)->minimized)
@@ -2045,7 +1493,6 @@ void ShellRun()
             bool terminalFront = front >= 0 && WmAt(front)->kind == WM_TERMINAL;
             bool settingsFront = front >= 0 && WmAt(front)->kind == WM_SETTINGS;
             bool filesFront = front >= 0 && WmAt(front)->kind == WM_FILES;
-            bool argusFront = front >= 0 && WmAt(front)->kind == WM_ARGUS;
             bool appFront = front >= 0 && WmAt(front)->kind == WM_APP;
             // Start menu consumes all keyboard input while open.
             if (StartMenuIsOpen()) {
@@ -2067,18 +1514,13 @@ void ShellRun()
                 SettingsKey(c);
                 g_lastDraw = 0;
             }
-            else if (argusFront) {
-                if (c == 27) WmClose(WM_ARGUS);
-                else         ArgusKey(c);
-                g_lastDraw = 0;
-            }
             else if (filesFront) {
                 // Ctrl+C/V/X are copied as lowercase by the keyboard layer.
                 FilesKey(c, KeyboardCtrl());
                 g_lastDraw = 0;
             }
             else if (browserFront && (c == 'u' || c == 'd')) {
-                g_browserScroll += (c == 'u') ? -(g_lineH * 2) : (g_lineH * 2);
+                g_browserScroll += (c == 'u') ? -1 : 1;
                 if (g_browserScroll < 0) g_browserScroll = 0;
                 g_lastDraw = 0;
             } else if (c == '\n' && terminalFront) {
@@ -2113,8 +1555,6 @@ void ShellRun()
                 int afront = WmFront();
                 if (afront >= 0 && WmAt(afront)->kind == WM_APP)
                     WmAppCallKey(afront, 0x100 | sk);
-                else if (afront >= 0 && WmAt(afront)->kind == WM_ARGUS)
-                    ArgusSpecial(sk);
                 else if (afront >= 0 && WmAt(afront)->kind == WM_FILES && sk == 7)
                     FilesKey(46, KeyboardCtrl());
                 g_lastDraw = 0;
@@ -2161,28 +1601,35 @@ void ShellRun()
         g_prevButtons = mb;
 
         // Full repaint only when state actually changes (windows, input,
-        // drag, animation) or the tray clock rolls over to a new minute.  The
-        // old `now - g_lastDraw >= 100` forced a full-screen repaint every
-        // second even when nothing changed; the tray shows HH:MM, so a minute
-        // is the finest change that is actually visible.
+        // drag, clock tick or animation).  A steady desktop just blits the
+        // small cursor rectangles, which keeps low-resolution panels fast.
         u64 now = TimerTicks();
-        u64 minute = now / 6000;            // 100 Hz PIT
-        bool clockDue = (minute != g_lastMinute);
         int front = WmFront();
-        int argusIdx = WmIndexByKind(WM_ARGUS);
-        bool argusLive = argusIdx >= 0 && !WmAt(argusIdx)->minimized;
-        bool argusDue = argusLive && (now - g_lastDraw >= 10);   // 10 Hz refresh
         bool animated = (front >= 0 && WmAt(front)->kind == WM_3D) ||
-                        WmAppsConsumeDirty() || argusDue ||
+                        WmAppsConsumeDirty() ||
                         StartMenuIsOpen() || WmSnapTarget() != 0 ||
                         g_btnAnimating || uiAnyAnimating();
         bool fullDue = clicked || rightClicked || wmChanged || (mb & 1) ||
-                       g_lastDraw == 0 || animated || clockDue;
+                       g_lastDraw == 0 || animated || (now - g_lastDraw >= 100);
         if (fullDue) {
+            // When the only thing that changed is the frontmost app repainting
+            // itself (animation), everything outside its frame is still valid in
+            // the native framebuffer, so only that rectangle has to be pushed
+            // out.  A full-screen present copies the whole 1920x1080 surface on
+            // every animation frame, which on an emulated adapter costs more
+            // than the rendering itself.
+            bool app_only = animated && !clicked && !rightClicked && !wmChanged &&
+                            !(mb & 1) && !StartMenuIsOpen() && WmSnapTarget() == 0 &&
+                            !g_btnAnimating && WmFront() >= 0 &&
+                            WmAt(WmFront()) && WmAt(WmFront())->kind == WM_APP;
             draw_desktop();
-            GpuPresent();
+            if (app_only) {
+                const WmWindow* aw = WmAt(WmFront());
+                GpuPresentRect(aw->x, aw->y, aw->w, aw->h);
+            } else {
+                GpuPresent();
+            }
             g_lastDraw = now;
-            g_lastMinute = minute;
         } else if (moved) {
             int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
             cursor_restore();

@@ -4,7 +4,6 @@
 #include "serial.h"
 #include "glass.h"
 #include "ui.h"
-#include "design.h"
 
 // ---------------------------------------------------------------------------
 // NovaOS window manager.
@@ -22,7 +21,7 @@ extern "C" {
 static WmWindow g_windows[WM_MAX_WINDOWS];
 static int g_screenW = 1920, g_screenH = 1080;
 static int g_zCounter = 0;
-static int g_defaultZ[WM_KIND_COUNT] = { 10, 11, 12, 13, 14, 15, 16, 17, 18 };
+static int g_defaultZ[WM_KIND_COUNT] = { 10, 11, 12, 13, 14, 15, 16, 17 };
 static bool g_everOpened[WM_KIND_COUNT];    // tracks first-open for tip badges
 static int  g_snapTarget = 0;                // 0 none, 1 left, 2 right, 3 max
 
@@ -149,24 +148,6 @@ void WmInit(int screenW, int screenH)
     WmFocus(WmIndexByKind(WM_TERMINAL));
 }
 
-// Default title per built-in kind.  WmOpen() passes a placeholder string, so
-// the window shell resolves a real name here instead of showing "nova window"
-// on every built-in window.
-static const char* kind_title(int kind)
-{
-    switch (kind) {
-    case WM_TERMINAL: return "终端";
-    case WM_3D:       return "3D 视图";
-    case WM_SYSTEM:   return "系统监视";
-    case WM_BROWSER:  return "浏览器";
-    case WM_WIFI:     return "Wi-Fi";
-    case WM_FILES:    return "文件";
-    case WM_SETTINGS: return "设置";
-    case WM_ARGUS:    return "Argus";
-    default:          return nullptr;
-    }
-}
-
 int WmCreate(int kind, const char* title, int x, int y, int w, int h)
 {
     for (int i = 0; i < WM_MAX_WINDOWS; ++i) {
@@ -178,11 +159,7 @@ int WmCreate(int kind, const char* title, int x, int y, int w, int h)
         win.kind = kind;
         win.x = x; win.y = y; win.w = w; win.h = h;
         win.rx = x; win.ry = y; win.rw = w; win.rh = h;
-        const char* dt = kind_title(kind);
-        const char* use = title;
-        if (dt && (!title || strcmp(title, "nova window") == 0))
-            use = dt;
-        strncpy(win.title, use ? use : "window", sizeof(win.title) - 1);
+        strncpy(win.title, title ? title : "window", sizeof(win.title) - 1);
         win.z = ++g_zCounter;
         return i;
     }
@@ -331,8 +308,8 @@ void WmDrawSnapPreview()
     if (g_snapTarget == 3) { x = 0; y = 0; w = g_screenW; h = workH; }
     else if (g_snapTarget == 1) { x = 0; y = 0; w = g_screenW / 2; h = workH; }
     else { x = g_screenW / 2; y = 0; w = g_screenW - g_screenW / 2; h = workH; }
-    GpuFillRectAlpha(x + 4, y + 4, w - 8, h - 8, design::accent(), 48);
-    GpuDrawRect(x + 4, y + 4, w - 8, h - 8, design::hairline(), 2);
+    GpuFillRectAlpha(x + 4, y + 4, w - 8, h - 8, GpuColor(120, 190, 235), 48);
+    GpuDrawRect(x + 4, y + 4, w - 8, h - 8, GpuColor(150, 215, 255), 2);
 }
 
 bool WmNeverOpened(int kind)
@@ -520,8 +497,8 @@ void WmTitleGlyph(int kind, int x, int y, int size, u32 col)
         break;
     case WM_BROWSER:
         GpuFillCircle(cx, cy, r, col);
-        GpuDrawLine(cx - r, cy, cx + r, cy, design::ink0());
-        GpuDrawLine(cx, cy - r, cx, cy + r, design::ink0());
+        GpuDrawLine(cx - r, cy, cx + r, cy, GpuColor(32, 32, 32));
+        GpuDrawLine(cx, cy - r, cx, cy + r, GpuColor(32, 32, 32));
         break;
     case WM_WIFI:
         for (int b = 0; b < 3; ++b)
@@ -530,7 +507,7 @@ void WmTitleGlyph(int kind, int x, int y, int size, u32 col)
         break;
     case WM_SETTINGS:
         GpuFillCircle(cx, cy, r - 1, col);
-        GpuFillCircle(cx, cy, r / 2, design::ink0());
+        GpuFillCircle(cx, cy, r / 2, GpuColor(32, 32, 32));
         for (int a = 0; a < 4; ++a) {
             int ox = (a & 1) ? r : -r, oy = (a & 2) ? r : -r;
             GpuFillRect(cx + ox - 1, cy + oy - 1, 3, 3, col);
@@ -539,13 +516,6 @@ void WmTitleGlyph(int kind, int x, int y, int size, u32 col)
     case WM_SYSTEM:
         GpuDrawLine(cx - r, cy + r / 2, cx, cy - r, col);
         GpuDrawLine(cx, cy - r, cx + r, cy + r / 2, col);
-        break;
-    case WM_ARGUS:
-        // Eye: outer ring, dark pupil well, bright iris (the hundred-eyed
-        // watchman, reduced to something legible at 16 px).
-        GpuFillCircle(cx, cy, r, col);
-        GpuFillCircle(cx, cy, r * 2 / 3, design::ink0());
-        GpuFillCircle(cx, cy, r / 3, col);
         break;
     case WM_3D:
         GpuDrawRect(cx - r, cy - r, r * 2, r * 2, col, 1);
@@ -574,20 +544,20 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
             // slab), then a light glass body that actually lets the wallpaper
             // read through, a bright hairline and a specular top edge.
             GpuFillRoundRectAlpha(w.x + 3, w.y + 8, w.w, w.h, radius,
-                                  design::ink0(), focused ? (u8)96 : (u8)64);
+                                  GpuColor(0, 0, 0), focused ? (u8)96 : (u8)64);
             GpuGlassPanel(w.x, w.y, w.w, w.h, radius,
                           t.window, focused ? (u8)208 : (u8)196, 0,
-                          t.hairlineBright, focused ? (u8)64 : (u8)36,
-                          design::hairline(), focused ? (u8)28 : (u8)0);
+                          t.hairlineBright, focused ? (u8)96 : (u8)52,
+                          GpuColor(255, 255, 255), focused ? (u8)66 : (u8)0);
 
             // Title strip: a light wash over the glass (not a separate grey bar)
             // so the whole shell reads as one pane of frosted material.
             GpuSetClip(w.x, w.y, w.w, th + radius);
             GpuFillRoundRectAlpha(w.x, w.y, w.w, w.h, radius,
-                                  design::text(), focused ? (u8)26 : (u8)14);
+                                  GpuColor(255, 255, 255), focused ? (u8)26 : (u8)14);
             GpuResetClip();
             GpuFillRectAlpha(w.x + 1, w.y + th, w.w - 2, 1,
-                             design::hairline(), focused ? (u8)32 : (u8)18);
+                             GpuColor(255, 255, 255), focused ? (u8)46 : (u8)26);
 
             // Content is clipped inset from the rounded corners.
             int inset = radius - 2;
@@ -632,13 +602,13 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
                 if (k > 0.02f) {
                     // Win11: neutral wash for min/max, solid #C42B1C for close.
                     if (b == 2)
-                        GpuFillRectAlpha(bx, w.y + 1, bw, th - 2, design::bad(),
+                        GpuFillRectAlpha(bx, w.y + 1, bw, th - 2, GpuColor(196, 43, 28),
                                          (u8)((int)(k * 255)));
                     else
-                        GpuFillRectAlpha(bx, w.y + 1, bw, th - 2, design::text(),
+                        GpuFillRectAlpha(bx, w.y + 1, bw, th - 2, GpuColor(255, 255, 255),
                                          (u8)((int)(k * 22)));
                 }
-                u32 fg = (b == 2 && k > 0.5f) ? design::text() : t.text;
+                u32 fg = (b == 2 && k > 0.5f) ? GpuColor(255, 255, 255) : t.text;
                 if (b == 0) glyph_min(bx, w.y, bw, fg);
                 else if (b == 1) {
                     if (w.maximized) glyph_restore(bx, w.y, bw, fg);

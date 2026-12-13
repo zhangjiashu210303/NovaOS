@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// Memory: a free-list allocator for the Win32 heap.  Freed blocks are
-// coalesced and reused, so long-running Rust programs don't exhaust the
-// kernel heap through ordinary allocate/free cycles.
+// Memory: a free-list allocator on top of the kernel's bump heap.  Freed
+// blocks are coalesced and reused, so long-running Rust programs don't
+// exhaust the 64 MiB heap through ordinary allocate/free cycles.
 // ---------------------------------------------------------------------------
 struct MemHdr {
     u64 size;
@@ -10,9 +10,15 @@ struct MemHdr {
     MemHdr* prev;
     u32 used;
     u32 reserved;
+    // Explicit tail padding: the header must be a multiple of 16 so the
+    // payload returned by HeapAlloc stays 16-byte aligned.  Rust's `std`
+    // allocator (and its SIMD memchr) assumes malloc returns max_align_t
+    // alignment; without this, `movdqa` faults with #GP on misaligned heap
+    // blocks.  sizeof was 40 before, i.e. 8 mod 16.
+    u64 align_pad;
 };
 static const u64 MEM_MAGIC = 0x4D454D48444B5231ULL;   // "MEMHDRK1"
-static const usize HDR_SIZE = sizeof(MemHdr);          // 32, already 16-aligned
+static const usize HDR_SIZE = sizeof(MemHdr);          // 48, multiple of 16
 // The list must stay sorted by address so coalescing only merges neighbours.
 static MemHdr* g_memHead = nullptr;
 static MemHdr* g_memTail = nullptr;
@@ -203,19 +209,10 @@ static int w_VirtualFree(void* addr, usize size, u32 type)
     else memset(addr, 0, size);             // MEM_DECOMMIT
     return 1;
 }
-static bool g_warnedProtect = false;
 static int w_VirtualProtect(void* addr, usize size, u32 prot, u32* old)
 {
     (void)addr; (void)size; (void)prot;
     if (old) *old = 0x04;               // PAGE_READWRITE
-    // Page-granular protection is not implemented (the kernel maps everything
-    // writable and executable).  Keep returning success for compatibility,
-    // but tell the user once so PAGE_NOACCESS/guard pages are not trusted.
-    if (!g_warnedProtect) {
-        g_warnedProtect = true;
-        outs("\n[win32] VirtualProtect is a no-op: page protections, guard "
-             "pages and stack-overflow probing are not enforced.\n");
-    }
     return 1;
 }
 static int w_VirtualLock(void* addr, usize size) { (void)addr; (void)size; return 1; }
@@ -586,3 +583,24 @@ static i64 w_time(i64* out)
     return t;
 }
 static i64 w_clock() { return (i64)(TimerTicks() * 10ull); }
+
+// chrono's Local timezone support (used at WordCraft startup) calls these
+// kernel32 bindings. NovaOS runs in UTC, so report a zero-bias/no-DST zone and
+// make the conversion helpers identity transforms.
+static int w_GetTimeZoneInformationForYear(u16 /*wYear*/, void* /*pDtzi*/, void* ptzi)
+{
+    if (!ptzi) return 0;
+    memset(ptzi, 0, 172);            // Bias=0, StandardBias=0, DaylightBias=0
+    return 1;                        // succeeded
+}
+static int w_TzSpecificLocalTimeToSystemTime(const void* /*tz*/, const void* local, void* utc)
+{
+    if (!local || !utc) return 0;
+    memcpy(utc, local, 16);
+    return 1;
+}
+
+// COM factory / HRESULT-returning APIs must fail explicitly. Returning 0
+// (S_OK) without filling the out-parameter makes callers treat a null
+// interface as valid and crash on the first virtual call (rip near 0).
+static u64 w_eFail() { return 0x80004005ULL; }  // E_FAIL as HRESULT/u64
