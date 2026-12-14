@@ -604,6 +604,11 @@ static const ApiEntry kWin32Api1[] = {
     A("GetFullPathNameW", w_GetFullPathNameW)
     A("GetTempPathA", w_GetTempPathA)
     A("GetTempPathW", w_GetTempPathW)
+    // Rust std::env::temp_dir() calls GetTempPath2W on modern Windows; without
+    // this export it hit the zero-returning import stub and PhotoCraft fell back
+    // to a dead C:\TEMP path.  Same semantics as GetTempPathW here.
+    A("GetTempPath2W", w_GetTempPathW)
+    A("GetTempPath2A", w_GetTempPathA)
     A("GetTempFileNameA", w_GetTempFileNameA)
     A("GetTempFileNameW", w_GetTempFileNameW)
     A("GetDiskFreeSpaceA", w_GetDiskFreeSpaceA)

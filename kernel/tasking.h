@@ -11,6 +11,7 @@ struct Task {
     u64 rsp;
     u64 stack_base;
     u64 stack_top;
+    u64 stack_size;
     Teb* teb;
     alignas(16) u8 fx[512];
     char name[32];

@@ -113,7 +113,7 @@ struct Tex2D {
     u32* px;          // 0xAARRGGBB, straight alpha
     bool used;
 };
-static const int MAX_TEXTURES = 16;
+static const int MAX_TEXTURES = 512;
 static Tex2D g_tex[MAX_TEXTURES];
 static int g_cur_tex = -1;
 static bool g_texturing = false;
@@ -146,7 +146,7 @@ static float* g_depth = nullptr;
 static int g_w = 0, g_h = 0;
 static int g_vp[4] = { 0, 0, 0, 0 };
 
-bool GlReady() { return g_color != nullptr && g_depth != nullptr && g_w > 0 && g_h > 0; }
+bool GlReady() { return g_color != nullptr && g_w > 0 && g_h > 0; }
 
 void GlSetWholeTransform(bool on) { g_whole_mvp = on; }
 
@@ -200,9 +200,17 @@ static inline bool tile_dirty(int x, int y)
 // coalesce across a GPU buffer and get it handed back -- which shows up as glyph
 // data appearing inside a mesh's index buffer.
 // ---------------------------------------------------------------------------
-static const usize GPU_ARENA_SIZE = 24u * 1024u * 1024u;
+// PhotoCraft uploads every tile and every opened image's texture here, and the
+// arena never reuses a freed block: 96 MB ran out while it decoded a 1600x1200
+// PNG (used=100 MB when the window's own colour buffer was asked for).
+static const usize GPU_ARENA_SIZE = 320u * 1024u * 1024u;
 static u8 g_gpu_arena[GPU_ARENA_SIZE];
 static usize g_gpu_arena_used = 0;
+
+// Per-callsite accounting, to find who eats the arena.
+static usize g_vk_bytes = 0, g_vk_allocs = 0;
+static usize g_tex_bytes = 0, g_tex_allocs = 0;
+static usize g_fb_bytes = 0, g_fb_allocs = 0;
 
 static void* gpu_alloc(usize size)
 {
@@ -215,39 +223,71 @@ static void* gpu_alloc(usize size)
 
 // Shared with the Vulkan layer: its device memory is just as long-lived and must
 // not be carved out of the application heap.
-extern "C" void* NovaGpuAlloc(u64 size) { return gpu_alloc((usize)size); }
+extern "C" void* NovaGpuAlloc(u64 size)
+{
+    void* p = gpu_alloc((usize)size);
+    if (p) { g_vk_bytes += size; ++g_vk_allocs; }
+    return p;
+}
 
 static void free_buffers()
 {
     g_color = nullptr;
     g_depth = nullptr;
     g_w = g_h = 0;
+    g_depth_test = false;
 }
 
 void GlBindWindow(int winId)
 {
     int w = 0, h = 0;
     u32* surface = WmAppSurface(winId, &w, &h);
+    {
+        static int dbg_last = -999;
+        if (winId != dbg_last) {
+            dbg_last = winId;
+            int sw = 0, sh = 0;
+            WmAppSurface(winId, &sw, &sh);
+            serial_printf("[gl] bind win=%d surface=%d %dx%d arena=%u/%u\n",
+                          winId, surface ? 1 : 0, sw, sh,
+                          (unsigned)g_gpu_arena_used, (unsigned)GPU_ARENA_SIZE);
+            for (int i = 0; i < 16; ++i) {
+                int ww = 0, hh = 0;
+                if (WmAppSurface(i, &ww, &hh))
+                    serial_printf("[gl]   surf[%d]=%dx%d\n", i, ww, hh);
+            }
+        }
+    }
     if (!surface || w <= 0 || h <= 0) {
         g_win = -1;
         free_buffers();
         return;
     }
-    if (g_win == winId && g_w == w && g_h == h && g_color && g_depth) return;
+    // Reuse the existing colour buffer when the window and its size are unchanged.
+    // Depth is optional: egui never enables GL_DEPTH_TEST, so g_depth stays null.
+    // Requiring g_depth here made every single frame re-allocate w*h*4 -- 59 frames
+    // of a 1460x954 window burned 328 MB and starved the arena mid-decode.
+    if (g_win == winId && g_w == w && g_h == h && g_color) return;
 
     g_win = winId;
     g_w = w;
     g_h = h;
     g_color = (u32*)gpu_alloc((usize)w * h * 4);
-    g_depth = (float*)gpu_alloc((usize)w * h * 4);
-    if (!g_color || !g_depth) {
+    if (g_color) { g_fb_bytes += (usize)w * h * 4; ++g_fb_allocs; }
+    if (!g_color) {
+        serial_printf("[gl] bind alloc failed need=%u used=%u/%u [vk=%u/%u tex=%u/%u fb=%u/%u]\n",
+                      (unsigned)((usize)w * h * 4),
+                      (unsigned)g_gpu_arena_used, (unsigned)GPU_ARENA_SIZE,
+                      (unsigned)g_vk_bytes, (unsigned)g_vk_allocs,
+                      (unsigned)g_tex_bytes, (unsigned)g_tex_allocs,
+                      (unsigned)g_fb_bytes, (unsigned)g_fb_allocs);
         free_buffers();
         return;
     }
-    for (int i = 0; i < w * h; ++i) {
-        g_color[i] = 0;
-        g_depth[i] = 1.0f;
-    }
+    // Depth stays null until the app enables GL_DEPTH_TEST (see glEnable).
+    g_depth = nullptr;
+    g_depth_test = false;
+    for (int i = 0; i < w * h; ++i) g_color[i] = 0;
     g_vp[0] = 0;
     g_vp[1] = 0;
     g_vp[2] = w;
@@ -723,7 +763,7 @@ static void clear_region(bool color, bool depth, u32 c)
     if (!g_dirty_mode) {
         for (int i = 0; i < g_w * g_h; ++i) {
             if (color) g_color[i] = c;
-            if (depth) g_depth[i] = 1.0f;
+            if (depth && g_depth) g_depth[i] = 1.0f;
         }
         return;
     }
@@ -738,7 +778,7 @@ static void clear_region(bool color, bool depth, u32 c)
                 for (int x = x0; x < x1; ++x) {
                     int i = y * g_w + x;
                     if (color) g_color[i] = c;
-                    if (depth) g_depth[i] = 1.0f;
+                    if (depth && g_depth) g_depth[i] = 1.0f;
                 }
             }
         }
@@ -877,7 +917,19 @@ void gluPerspective(GLdouble fovy, GLdouble aspect, GLdouble znear, GLdouble zfa
 
 void glEnable(GLenum cap)
 {
-    if (cap == GL_DEPTH_TEST) g_depth_test = true;
+    if (cap == GL_DEPTH_TEST) {
+        // Depth is only paid for when an app actually asks for it: egui's 2D
+        // passes never do, and a 1460x974 window would otherwise burn 5.7 MB of
+        // the (bump-allocated) GPU arena for nothing.
+        if (!g_depth && g_w > 0 && g_h > 0) {
+            g_depth = (float*)gpu_alloc((usize)g_w * (usize)g_h * 4);
+            if (g_depth) {
+                g_fb_bytes += (usize)g_w * g_h * 4; ++g_fb_allocs;
+                for (int i = 0; i < g_w * g_h; ++i) g_depth[i] = 1.0f;
+            }
+        }
+        g_depth_test = g_depth != nullptr;
+    }
     else if (cap == GL_CULL_FACE) g_cull = true;
     else if (cap == GL_LIGHTING) g_lighting = true;
     else if (cap == 0x0DE1) g_texturing = true;
@@ -977,12 +1029,24 @@ void glColor3fv(const GLfloat* p) { glColor3f(p[0], p[1], p[2]); }
 // --- textures --------------------------------------------------------------
 void glGenTextures(GLsizei n, GLuint* ids)
 {
+    // Ids are slot indices.  Apps like PdfCraft keep one texture per icon,
+    // page thumbnail and atlas, so the table has to be big enough that a new
+    // id never wraps onto a live texture (a 16-entry table made the font
+    // atlas get clobbered by the next icon, which is what shredded the text).
     static int next_id = 1;
     for (int i = 0; i < n; ++i) {
-        if (next_id >= MAX_TEXTURES) next_id = 1;
-        ids[i] = (GLuint)next_id++;
-        g_tex[ids[i] - 1].used = false;
-        g_tex[ids[i] - 1].px = nullptr;
+        GLuint id = 0;
+        for (int tries = 0; tries < MAX_TEXTURES; ++tries) {
+            if (next_id < 1 || next_id >= MAX_TEXTURES) next_id = 1;
+            int cand = next_id++;
+            if (!g_tex[cand - 1].used) { id = (GLuint)cand; break; }
+        }
+        if (!id) id = 1;                  // table full: last resort, reuse 1
+        ids[i] = id;
+        g_tex[id - 1].used = true;        // claim the slot before upload
+        g_tex[id - 1].px = nullptr;
+        g_tex[id - 1].w = 0;
+        g_tex[id - 1].h = 0;
     }
 }
 
@@ -1020,6 +1084,7 @@ void glTexImage2D(GLenum target, GLint level, GLint internal_format,
     if (!t.px || t.w != (u32)width || t.h != (u32)height) {
         t.px = (u32*)gpu_alloc((usize)width * (usize)height * 4);
         if (!t.px) return;
+        g_tex_bytes += (usize)width * (usize)height * 4; ++g_tex_allocs;
     }
     t.w = (u32)width;
     t.h = (u32)height;

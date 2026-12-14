@@ -17,3 +17,6 @@ const char* PeGetArg();
 // Resolve a symbol against the native NovaOS API and the Win32/CRT shim.
 // Used by the DLL loader when an import is not served by a loaded module.
 u64 PeResolveNative(const char* name);
+// Last PE image loaded (base, size), for the exception handler's stack scan.
+extern u64 g_peImageBase;
+extern u64 g_peImageSize;

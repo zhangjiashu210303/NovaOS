@@ -303,12 +303,27 @@ void TebThreadDetach(Teb* teb)
     TlsSlotClearThread(teb);
 }
 
+// A new guest image starts a fresh TLS namespace: Rust statically links .tls
+// but has no TLS directory, so every image must land on entry 0 for its
+// `_tls_index == 0` to be right.  The previous guest's threads are gone.
+void TlsResetImages()
+{
+    memset(g_tlsImages, 0, sizeof(g_tlsImages));
+    g_nextTlsIndex = 0;
+    for (int i = 0; i < TaskCount(); ++i) {
+        Task* t = TaskAt(i);
+        if (!t || !t->teb) continue;
+        u64* slots = (u64*)(usize)at<u64>(t->teb->raw, TebOff::TlsPointer);
+        if (slots) memset(slots, 0, TLS_ARRAY_SLOTS * 8);
+    }
+}
+
 void TlsRegisterImage(void* imageBase, usize imageSize,
                       u64 rawStartRva, u64 rawEndRva,
                       u64 indexRva, u64 callbacksRva,
                       u32 zeroFill)
 {
-    if (!imageBase || !indexRva || indexRva >= imageSize)
+    if (!imageBase)
         return;
     if (g_nextTlsIndex >= TLS_ARRAY_SLOTS) {
         serial_printf("TLS: out of indices for image %p\n", imageBase);
@@ -341,8 +356,12 @@ void TlsRegisterImage(void* imageBase, usize imageSize,
                       : nullptr;
 
     // The image's _tls_index variable tells __declspec(thread) code which
-    // entry of ThreadLocalStoragePointer to use.
-    *(u32*)((u8*)imageBase + indexRva) = img.index;
+    // entry of ThreadLocalStoragePointer to use.  Rust links its own .tls
+    // section but (without the MSVC CRT's `_tls_used`) no TLS directory, so
+    // there is no `_tls_index` to patch: its zero initialiser already selects
+    // entry 0, which is what TlsResetImages guarantees this image gets.
+    if (indexRva && indexRva + 4 <= imageSize)
+        *(u32*)((u8*)imageBase + indexRva) = img.index;
 
     // Allocate a block for every live thread.  Only the loading thread gets
     // DLL_PROCESS_ATTACH now; others receive DLL_THREAD_ATTACH when their

@@ -34,8 +34,26 @@ struct ThreadBox {
     volatile int finished;
     u32 id;
 };
-static ThreadBox* g_threads[16];
+// Threads started by the app, for ExitThread/GetExitCodeThread.  Grown on demand:
+// PhotoCraft starts one thread per background job, and the table used to stop
+// tracking after 16.
+static ThreadBox** g_threads = nullptr;
 static int g_threadCount = 0;
+static int g_threadCap = 0;
+
+static void thread_track(ThreadBox* b)
+{
+    if (g_threadCount >= g_threadCap) {
+        int cap = g_threadCap ? g_threadCap * 2 : 64;
+        ThreadBox** n = (ThreadBox**)mem_alloc((usize)cap * sizeof(ThreadBox*));
+        if (!n) return;                       // untracked: the thread still runs
+        if (g_threads)
+            memcpy(n, g_threads, (usize)g_threadCount * sizeof(ThreadBox*));
+        g_threads = n;
+        g_threadCap = cap;
+    }
+    g_threads[g_threadCount++] = b;
+}
 static void fls_destruct_all();
 
 static void thread_entry(u64 p)
@@ -62,6 +80,9 @@ static void* w_CreateThread(void* sa, usize stack, u32 (*fn)(void*), void* arg,
                             u32 flags, u32* tid)
 {
     (void)sa; (void)flags;               // CREATE_SUSPENDED is not supported
+    serial_printf("THREADSPAWN ra0=%p ra1=%p ra2=%p\n",
+                  __builtin_return_address(0), __builtin_return_address(1),
+                  __builtin_return_address(2));
     if (!fn) { seterr(87); return nullptr; }
     ThreadBox* b = (ThreadBox*)mem_alloc(sizeof(ThreadBox));
     if (!b) { seterr(8); return nullptr; }
@@ -72,7 +93,7 @@ static void* w_CreateThread(void* sa, usize stack, u32 (*fn)(void*), void* arg,
     if (!b->task) { seterr(8); return nullptr; }
     b->id = (u32)b->task->id;
     if (tid) *tid = b->id;
-    if (g_threadCount < 16) g_threads[g_threadCount++] = b;
+    thread_track(b);
     return thread_handle(b);
 }
 
@@ -259,7 +280,9 @@ static u32 w_GetPriorityClass(void* proc) { (void)proc; return 0x20; }
 static void w_GetSystemInfo(void* si)
 {
     if (!si) return;
-    memset(si, 0, 64);
+    // SYSTEM_INFO is 48 bytes on x64; zeroing 64 overwrote the caller's frame
+    // (std::thread::available_parallelism keeps it on the stack).
+    memset(si, 0, 48);
     *(u32*)((u8*)si + 0) = 0;            // architecture: x64 (9)
     *(u32*)((u8*)si + 4) = 4096;         // page size
     *(void**)((u8*)si + 8) = (void*)0x10000;
@@ -338,9 +361,18 @@ static void Win32SetCommandLine(const char* exeName, const char* args)
     PebSetProcessInfo(g_exeName, g_cmdLineA);
     PebSetStandardHandles(g_stdIn, g_stdOut, g_stdErr);
 
+    // Split a *copy* for the UCRT argv.  Splitting g_cmdLineA in place used to
+    // NUL-terminate at the first space, which truncated GetCommandLineA/W and
+    // left every app seeing only its exe name in std::env::args().
+    char split[256];
+    {
+        usize i = 0;
+        for (; g_cmdLineA[i] && i + 1 < sizeof(split); ++i) split[i] = g_cmdLineA[i];
+        split[i] = 0;
+    }
     char* argv[16];
     int argc = 0;
-    char* p = g_cmdLineA;
+    char* p = split;
     while (*p && argc < 15) {
         while (*p == ' ') ++p;
         if (!*p) break;
@@ -969,7 +1001,9 @@ static u32 w_TlsAlloc()
 static int w_TlsFree(u32 index) { return TlsSlotFree(index) ? 1 : 0; }
 static void* w_TlsGetValue(u32 index)
 {
-    return TlsSlotGet(TebCurrent(), index);
+    void* v = TlsSlotGet(TebCurrent(), index);
+    if (v) serial_printf("TLSGET id=%u idx=%u v=%p\n", w_GetCurrentThreadId(), index, v);
+    return v;
 }
 static int w_TlsSetValue(u32 index, void* value)
 {

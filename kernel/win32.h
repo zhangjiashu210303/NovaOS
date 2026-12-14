@@ -6,7 +6,7 @@
 u64 Win32Resolve(const char* name);
 
 // Called by the PE loader before invoking an image.
-void Win32BeginRun(const char* exeName, void* imageBase);
+void Win32BeginRun(const char* exeName, void* imageBase, const char* args = nullptr);
 
 // Diagnostics: dump the state of the packed Python standard library, and trace
 // the next N filesystem answers the shim gives (0 disables).

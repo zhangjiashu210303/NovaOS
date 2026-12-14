@@ -138,5 +138,24 @@ void ExceptionHandler(InterruptRegs* regs)
             serial_printf(" %p", (void*)sp[i]);
         serial_printf("\n");
     }
+    // Addresses on the stack that fall inside the loaded image, as RVAs: the
+    // return addresses of the faulting call chain.
+    {
+        extern u64 g_peImageBase;
+        extern u64 g_peImageSize;
+        if (g_peImageSize) {
+            u64* sp = (u64*)regs->rsp;
+            serial_printf("  app rva:");
+            int shown = 0;
+            for (int i = 0; i < 256 && shown < 8; ++i) {
+                u64 v = sp[i];
+                if (v >= g_peImageBase && v < g_peImageBase + g_peImageSize) {
+                    serial_printf(" %llx", (unsigned long long)(v - g_peImageBase));
+                    ++shown;
+                }
+            }
+            serial_printf("\n");
+        }
+    }
     cpu_halt();
 }

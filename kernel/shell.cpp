@@ -478,7 +478,18 @@ static void run_command(const char* line)
         } else if (strncmp(arg, "info ", 5) == 0) {
             NvpPrintInfo(arg + 5);
         } else if (strncmp(arg, "run ", 4) == 0) {
-            NvpRunFile(arg + 4);
+            // `nvp run PKG.NVP <args...>`: the tail becomes the guest's command
+            // line so an app can be handed a document to open.
+            char path[64];
+            int i = 0;
+            const char* spec = arg + 4;
+            while (spec[i] && spec[i] != ' ' && i < 63) { path[i] = spec[i]; ++i; }
+            path[i] = 0;
+            while (spec[i] == ' ') ++i;
+            serial_printf("[nvp] path='%s' arg='%s'\n", path, spec + i);
+            PeSetArg(spec + i);
+            NvpRunFile(path);
+            PeSetArg("");
         } else {
             NvpPrintInfo(arg);
         }
@@ -588,12 +599,15 @@ static void run_exec(const char* spec)
         ++i;
     const char* args = spec + i;
 
+    PeSetArg(args);
     if (ends_with_ci(path, ".EXE")) {
         PeRunFile(path);
+        PeSetArg("");
         return;
     }
     if (ends_with_ci(path, ".NVP")) {
         NvpRunFile(path);
+        PeSetArg("");
         return;
     }
     if (ends_with_ci(path, ".CMD") || ends_with_ci(path, ".BAT")) {

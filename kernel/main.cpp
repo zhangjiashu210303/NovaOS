@@ -184,6 +184,21 @@ static bool name_ends_with(const char* s, const char* suffix)
     return true;
 }
 
+static bool name_ends_with_ci(const char* name, const char* suffix)
+{
+    usize nl = 0, sl = 0;
+    while (name[nl]) ++nl;
+    while (suffix[sl]) ++sl;
+    if (sl > nl) return false;
+    for (usize i = 0; i < sl; ++i) {
+        char a = name[nl - sl + i], b = suffix[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return false;
+    }
+    return true;
+}
+
 static bool preload_wanted(const char* name)
 {
     return name_ends_with(name, ".EXE") || name_ends_with(name, ".CMD") ||
@@ -191,7 +206,10 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".TXT") || name_ends_with(name, ".APP") ||
            name_ends_with(name, ".DLL") || name_ends_with(name, ".PY") ||
            name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
-           name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP");
+           name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP") ||
+           // Document/image fixtures so apps can be handed a real file at launch.
+           name_ends_with_ci(name, ".PDF") || name_ends_with_ci(name, ".JPG") ||
+           name_ends_with_ci(name, ".JPEG") || name_ends_with_ci(name, ".PNG");
 }
 
 static void u16_to_ascii(const CHAR16* src, char* dst, usize cap)
@@ -999,7 +1017,7 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
 
     // Reserve physically contiguous memory for the kernel heap before the
     // firmware memory map is frozen.  Identity paging makes V == P.
-    const u64 heapPages = 196608;    // 768 MiB (full wordcraft NVP + app heap)
+    const u64 heapPages = 393216;    // 1.5 GiB (photo NVP is 275 MB before app heap)
     EFI_PHYSICAL_ADDRESS heapPhys = 0;
     if (gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, heapPages, &heapPhys) != EFI_SUCCESS) {
         con_print("ERROR: heap allocation failed\r\n");

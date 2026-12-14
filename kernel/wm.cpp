@@ -672,6 +672,7 @@ int WmAppCreate(const char* title, int x, int y, int w, int h)
         g_surfaces[i].h = h;
         g_surfaces[i].pixels = pixels;
         WmFocus(idx);
+        serial_printf("[wm] app window id=%d surface=%dx%d\n", idx, w, h);
         return idx;
     }
     g_windows[idx].used = false;

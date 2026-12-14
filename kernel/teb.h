@@ -116,6 +116,10 @@ const u16* PebCommandLine();
 // Register the TLS directory of a freshly mapped EXE/DLL.  All addresses are
 // RVAs into `imageBase`.  Assigns the module's TLS index, allocates a block for
 // every existing thread and invokes its TLS callbacks for DLL_PROCESS_ATTACH.
+// Drop every image's loader-TLS entry and the per-thread pointers, so the next
+// image registered starts at index 0 again.
+void TlsResetImages();
+
 void TlsRegisterImage(void* imageBase, usize imageSize,
                       u64 rawStartRva, u64 rawEndRva,
                       u64 indexRva, u64 callbacksRva,

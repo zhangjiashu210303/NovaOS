@@ -349,6 +349,7 @@ static bool api_fs_name(unsigned index, char* out, unsigned cap)
 static char g_launchArg[64] = "";
 static void api_set_arg(const char* s)
 {
+    serial_printf("[pe] setarg '%s'\n", s ? s : "(null)");
     g_launchArg[0] = 0;
     if (!s) return;
     unsigned i = 0;
@@ -367,6 +368,9 @@ void PeSetArg(const char* s) { api_set_arg(s); }
 const char* PeGetArg() { return g_launchArg; }
 
 static void* g_imageBase = nullptr;
+// Last image loaded, for the exception handler's stack scan (crash triage).
+u64 g_peImageBase = 0;
+u64 g_peImageSize = 0;
 
 struct DllProcessScope {
     DllProcessScope() { DllProcessBegin(); }
@@ -604,6 +608,16 @@ static bool copy_cstr(char* dst, usize cap, const char* src)
 
 int PeRunImage(const u8* file, usize got, const char* path)
 {
+    // Snapshot the launch argument: NVP/DLL setup below may run guest code that
+    // touches the shared slot before the guest's command line is composed.
+    char launchArg[64];
+    {
+        const char* src = PeGetArg();
+        usize n = 0;
+        for (; src && src[n] && n + 1 < sizeof(launchArg); ++n) launchArg[n] = src[n];
+        launchArg[n] = 0;
+    }
+    serial_printf("[pe] entry arg='%s' snap='%s'\n", PeGetArg(), launchArg);
     DllProcessScope dllScope;
 
     // Expose the bare file name as the command line / image name.
@@ -671,6 +685,8 @@ int PeRunImage(const u8* file, usize got, const char* path)
     }
     memset(img, 0, sizeOfImage);
     g_imageBase = img;
+    g_peImageBase = (u64)(usize)img;
+    g_peImageSize = sizeOfImage;
     DllSetMain(g_exeName, img, sizeOfImage);
 
     // Copy headers (some images read them at runtime).
@@ -679,6 +695,10 @@ int PeRunImage(const u8* file, usize got, const char* path)
         hdr = sizeOfImage;
     memcpy(img, file, hdr);
 
+    // Rust/mingw-style images can carry a .tls section without a TLS data
+    // directory (no CRT `_tls_used`).  Remember the section while mapping so it
+    // can be registered from its headers alone.
+    u32 tlsSecVa = 0, tlsSecInit = 0, tlsSecZero = 0;
     // Map sections.
     const u8* sec = nt + 24 + optSize;
     if ((usize)(sec - file) + (usize)sectionCount * 40 > got) {
@@ -693,6 +713,11 @@ int PeRunImage(const u8* file, usize got, const char* path)
         u32 roff  = r32(s + 20);
         if (vaddr >= sizeOfImage)
             continue;
+        if (s[0] == '.' && s[1] == 't' && s[2] == 'l' && s[3] == 's' && s[4] == 0) {
+            tlsSecVa = vaddr;
+            tlsSecInit = rsize < vsize ? rsize : vsize;
+            tlsSecZero = vsize > tlsSecInit ? vsize - tlsSecInit : 0;
+        }
         u32 copy = rsize < vsize ? rsize : vsize;
         if (copy > sizeOfImage - vaddr)
             copy = sizeOfImage - vaddr;
@@ -735,6 +760,7 @@ int PeRunImage(const u8* file, usize got, const char* path)
         else {
         const u8* rel = img + relocRva;
         u32 p = 0;
+        u32 relocApplied = 0;
         while (p + 8 <= relocSize) {
             u32 pageRva = r32(rel + p);
             u32 blockSize = r32(rel + p + 4);
@@ -754,16 +780,20 @@ int PeRunImage(const u8* file, usize got, const char* path)
                     u64 v = r64(img + at);
                     v = (u64)((i64)v + delta);
                     memcpy(img + at, &v, 8);
+                    ++relocApplied;
                 } else if (type == 3) {    // IMAGE_REL_BASED_HIGHLOW
                     if (at + 4 > sizeOfImage)
                         continue;
                     u32 v = r32(img + at);
                     v = (u32)((i64)v + delta);
                     memcpy(img + at, &v, 4);
+                    ++relocApplied;
                 }
             }
             p += blockSize;
         }
+        ShellPrint("[reloc] size=%u applied=%u delta=%llx\n", relocSize,
+                   relocApplied, (unsigned long long)delta);
         }
     }
 
@@ -793,11 +823,16 @@ int PeRunImage(const u8* file, usize got, const char* path)
             for (u32 j = 0;; ++j) {
                 u64 at = (u64)thunkRva + (u64)j * 8;
                 u64 iat = (u64)ft + (u64)j * 8;
-                if (at + 8 > sizeOfImage || iat + 8 > sizeOfImage)
+                if (at + 8 > sizeOfImage || iat + 8 > sizeOfImage) {
+                    if (i == 0) serial_printf("[imp] bounds break j=%u at=%llx iat=%llx\n", (u32)j,
+                                              (unsigned long long)at, (unsigned long long)iat);
                     break;
+                }
                 u64 thunk = r64(img + at);
-                if (!thunk)
+                if (!thunk) {
+                    if (i == 0) serial_printf("[imp] zero thunk j=%u at=%llx\n", (u32)j, (unsigned long long)at);
                     break;
+                }
                 if (thunk & 0x8000000000000000ULL) {
                     // Ordinal imports (e.g. EAUT32.dll #9 pulled in by the SSL
                     // crates) have no name table.  Map them to a harmless stub
@@ -810,12 +845,19 @@ int PeRunImage(const u8* file, usize got, const char* path)
                     continue;
                 }
                 u64 nrva = thunk & 0x7FFFFFFFULL;
-                if (nrva + 2 >= sizeOfImage)
+                if (nrva + 2 >= sizeOfImage) {
+                    if (i == 0) serial_printf("[imp] bad nrva j=%u thunk=%llx\n", (u32)j, (unsigned long long)thunk);
                     break;
+                }
                 const char* fname = (const char*)img + nrva + 2;   // skip Hint
                 char fnName[96];
                 copy_cstr(fnName, sizeof(fnName), fname);
                 u64 target = DllResolveExport(dll, fnName);
+                if (i == 0 && (j < 3 || j % 20 == 0))
+                    serial_printf("[imp] %s j=%u name=%s target=%p\n", dll, (u32)j, fnName, (void*)(usize)target);
+                if (fnName[0]=='S' && strcmp(fnName, "SetLastError") == 0)
+                    serial_printf("[imp] %s!SetLastError iat=%p -> %p\n", dll,
+                                  (void*)(usize)(img + iat), (void*)(usize)target);
                 if (!target) {
                     // Full upstream apps import Win32 APIs NovaOS doesn't
                     // implement (printing, WinRT, DirectWrite, cryptography).
@@ -828,7 +870,13 @@ int PeRunImage(const u8* file, usize got, const char* path)
         }
     }
 
+    if (!tlsStartRva && tlsSecVa) {
+        tlsStartRva = tlsSecVa;
+        tlsEndRva   = tlsSecVa + tlsSecInit;
+        tlsZero     = tlsSecZero;
+    }
     if (tlsIndexRva || tlsStartRva) {
+        TlsResetImages();
         TlsRegisterImage(img, sizeOfImage, tlsStartRva, tlsEndRva,
                          tlsIndexRva, tlsCallbacksRva, tlsZero);
     }
@@ -849,7 +897,7 @@ int PeRunImage(const u8* file, usize got, const char* path)
     g_exitCode = 0;
     g_outLen = 0;
     Win32SetHooks(api_write_n, api_exit);
-    Win32BeginRun(g_exeName, img);
+    Win32BeginRun(g_exeName, img, launchArg);
     if (pe_setjmp(g_jmp) == 0)
         entry();
     if (g_outLen)
@@ -879,7 +927,7 @@ int PeRunFile(const char* path)
         ShellPrint("run: '%s' not found or empty\n", path);
         return -1;
     }
-    if (fileSize > 192 * 1024 * 1024) {
+    if (fileSize > 768ULL * 1024 * 1024) {
         ShellPrint("run: '%s' is too large (%u bytes)\n", path, (u32)fileSize);
         return -1;
     }

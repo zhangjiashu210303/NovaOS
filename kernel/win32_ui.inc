@@ -247,7 +247,7 @@ void Win32SetHooks(void (*writeN)(const char*, usize), void (*exitFn)(int))
     g_exitFn = exitFn;
 }
 
-void Win32BeginRun(const char* exeName, void* imageBase)
+void Win32BeginRun(const char* exeName, void* imageBase, const char* args)
 {
     g_imageBase = imageBase;
     g_lastError = 0;
@@ -264,7 +264,11 @@ void Win32BeginRun(const char* exeName, void* imageBase)
         g_exeName[i] = 0;
     }
     PebSetImageBase(imageBase);
-    Win32SetCommandLine(g_exeName, PeGetArg());
+    // The caller may hand the argument over explicitly: NVP launches build the
+    // command line before the guest's TLS/DLL setup runs.
+    serial_printf("[wb] exe='%s' args='%s'\n", g_exeName, args ? args : "(fallback)");
+    Win32SetCommandLine(g_exeName, args ? args : PeGetArg());
+    serial_printf("[cmd] '%s'\n", g_cmdLineA);
     Win32EnvInit();
 
     // Reset per-run pools.

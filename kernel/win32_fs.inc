@@ -836,7 +836,13 @@ static int w_CreateDirectoryA(const char* path, void* sa)
 {
     (void)sa;
     PathInfo pi = resolve_path(path);
-    if (pi.backend == PATH_RAMFS && RamFsCreateDir(pi.name)) return 1;
+    if (pi.backend == PATH_RAMFS) {
+        if (RamFsCreateDir(pi.name)) return 1;
+        // create_dir_all() calls us on an existing dir: say success when the
+        // name is already a directory, or Rust treats the whole call as failed
+        // (ERROR_ACCESS_DENIED) and PhotoCraft's scratch setup loops forever.
+        if (RamFsExists(pi.name) && RamFsIsDir(pi.name)) return 1;
+    }
     seterr(5);
     return 0;
 }
@@ -902,10 +908,15 @@ static u32 w_GetFullPathNameW(const u16* name, u32 cap, u16* buf, u16** filePart
     return n;
 }
 
+// Rust's std::env::temp_dir() calls GetTempPathW on Windows.  C: is the
+// read-only boot ESP here, so pointing temp at C:\TEMP made every scratch-file
+// create fail with ERROR_ACCESS_DENIED (PhotoCraft backed off 1..32 s, spawning
+// a fresh thread each retry, and its decode stalled at 57%).  N: is the writable
+// RAM drive; RAMFS is flat so no TEMP directory needs to exist first.
 static u32 w_GetTempPathA(u32 cap, char* buf)
 {
-    const char* t = "C:\\TEMP\\";
-    u32 n = 7;
+    const char* t = "N:\\TEMP\\";
+    u32 n = 8;
     if (buf && cap) {
         u32 c = n < cap - 1 ? n : cap - 1;
         memcpy(buf, t, c);
@@ -915,14 +926,15 @@ static u32 w_GetTempPathA(u32 cap, char* buf)
 }
 static u32 w_GetTempPathW(u32 cap, u16* buf)
 {
-    if (buf && cap) a2w("C:\\TEMP\\", buf, (int)cap);
-    return 7;
+    serial_printf("[tmp] GetTempPathW cap=%u buf=%p -> N:\\TEMP\\\n", cap, (void*)buf);
+    if (buf && cap) a2w("N:\\TEMP\\", buf, (int)cap);
+    return 8;
 }
 static u32 w_GetTempFileNameA(const char* path, const char* prefix, u32 unique, char* buf)
 {
     const char* p = (prefix && prefix[0]) ? prefix : "tmp";
     char line[300];
-    format(line, sizeof(line), "%s%s%04u.tmp", path ? path : "C:\\",
+    format(line, sizeof(line), "%s%s%04u.tmp", path ? path : "N:\\",
            p, (unsigned)(unique & 0xFFFF));
     strcpy(buf, line);
     return unique ? unique : 1;
