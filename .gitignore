@@ -39,3 +39,4 @@ esp/NOVAOS/*.EXE
 esp/NvVars
 build-linux/
 tools/__pycache__/
+tools/nvp-rs/target/

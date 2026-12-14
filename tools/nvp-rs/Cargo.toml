@@ -1,0 +1,18 @@
+[package]
+name = "nvp-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust NVP v1 packer and cargo subcommand for NovaOS"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "nvp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cargo-nvp"
+path = "src/bin/cargo-nvp.rs"
+
+[profile.release]
+opt-level = 2
+strip = true

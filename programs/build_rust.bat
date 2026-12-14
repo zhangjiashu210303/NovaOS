@@ -34,4 +34,16 @@ link %LDBASE% /SUBSYSTEM:CONSOLE /ENTRY:nova_start /OUT:build\RUSTWEI.EXE rustwe
 if errorlevel 1 exit /b 1
 
 echo Built build\RUSTWEI.EXE (Rust no_std + NovaOS native API)
+
+echo [4/4] packing build\RUSTWEI.NVP
+set "NVPRS=%~dp0..\tools\nvp-rs"
+if exist "%NVPRS%\Cargo.toml" (
+  pushd "%NVPRS%"
+  "%CARGO%" run --quiet --release --bin cargo-nvp -- nvp build --manifest-path "%~dp0rustwei\Cargo.toml" -p "%~dp0build\RUSTWEI.EXE" -o "%~dp0build\RUSTWEI.NVP"
+  if errorlevel 1 ( popd & exit /b 1 )
+  popd
+  echo Built build\RUSTWEI.NVP (cargo nvp build)
+) else (
+  echo Rust NVP packer not found at "%NVPRS%"; skipping RUSTWEI.NVP
+)
 endlocal

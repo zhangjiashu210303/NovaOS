@@ -14,6 +14,12 @@ __declspec(dllimport) void* nova_alloc(unsigned long long size);
 __declspec(dllimport) unsigned nova_width(void);
 __declspec(dllimport) unsigned nova_height(void);
 __declspec(dllimport) void nova_beep(unsigned hz);
+// Interleaved stereo signed 16-bit PCM playback at any sample rate.
+__declspec(dllimport) unsigned nova_audio_ready(void);
+__declspec(dllimport) unsigned nova_audio_rate(void);
+__declspec(dllimport) int  nova_audio_play(const short* frames, unsigned count,
+                                            unsigned sampleRate);
+__declspec(dllimport) void nova_audio_stop(void);
 __declspec(dllimport) void nova_exit(int code);
 
 

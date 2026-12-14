@@ -7,6 +7,12 @@ description = "NovaOS freestanding Rust user program (rustwei)"
 [lib]
 crate-type = ["staticlib"]
 
+[package.metadata.nvp]
+id = "nova.rustwei"
+name = "Rustwei"
+tagline = "Freestanding Rust / NovaOS native API demo"
+color = "#7B61FF"
+
 [profile.release]
 panic = "abort"
 opt-level = "s"

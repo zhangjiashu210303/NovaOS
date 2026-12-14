@@ -48,6 +48,13 @@ uint32_t nova_height(void);
 // Play a short tone on the PC speaker at `hz`.
 void nova_beep(uint32_t hz);
 
+// Built-in PCM playback (interleaved stereo signed 16-bit).  The kernel
+// resamples to the AC'97 rate and blocks until playback finishes.
+uint32_t nova_audio_ready(void);
+uint32_t nova_audio_rate(void);
+int32_t  nova_audio_play(const int16_t* frames, uint32_t count, uint32_t sampleRate);
+void     nova_audio_stop(void);
+
 // Terminate the program and return `code` to the shell.  Does not return.
 void nova_exit(int32_t code);
 

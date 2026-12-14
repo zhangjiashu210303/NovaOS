@@ -29,6 +29,33 @@ extern "C" {
     fn nova_window_blit(id: i32, pixels: *const u32, x: i32, y: i32, w: i32, h: i32);
 }
 
+// --- Built-in PCM playback -------------------------------------------------
+extern "C" {
+    fn nova_audio_ready() -> u32;
+    fn nova_audio_rate() -> u32;
+    fn nova_audio_play(frames: *const i16, count: u32, sample_rate: u32) -> i32;
+    fn nova_audio_stop();
+}
+
+/// True when an AC'97 output device is available.
+pub fn audio_ready() -> bool {
+    unsafe { nova_audio_ready() != 0 }
+}
+
+/// Native DAC rate in Hz (44100).
+pub fn audio_rate() -> u32 {
+    unsafe { nova_audio_rate() }
+}
+
+/// Play interleaved stereo s16 frames; returns true on success.
+pub fn audio_play(frames: &[i16], sample_rate: u32) -> bool {
+    unsafe { nova_audio_play(frames.as_ptr(), (frames.len() / 2) as u32, sample_rate) == 0 }
+}
+
+pub fn audio_stop() {
+    unsafe { nova_audio_stop() }
+}
+
 pub type DrawFn = extern "C" fn(i32);
 pub type KeyFn = extern "C" fn(i32, i32);
 pub type MouseFn = extern "C" fn(i32, i32, i32, i32);

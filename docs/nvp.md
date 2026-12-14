@@ -77,7 +77,7 @@ nvp run <file>      启动包（等价于 run <file>）
 
 ## 3. 打包工具
 
-`tools/nvp.py` 是格式的唯一实现，主机侧可独立使用：
+`tools/nvp.py` 是 Python 实现，主机侧可独立使用：
 
 ```
 python3 tools/nvp.py pack   -m manifest.json -p APP.EXE -r doc.md=doc.md -o APP.NVP
@@ -86,6 +86,48 @@ python3 tools/nvp.py verify APP.NVP
 python3 tools/nvp.py unpack APP.NVP -d out/
 python3 tools/nvp.py list   esp/NOVAOS
 ```
+
+`tools/nvp-rs` 是同一格式的纯 Rust 实现（零第三方依赖），提供 `cargo nvp`
+子命令，让 Rust 编译流程直接产出 NVP。两种实现写出的包**字节级一致**。
+
+```
+# 编译工具（只需一次）
+cargo build --release --manifest-path tools/nvp-rs/Cargo.toml
+# 让 cargo 能找到子命令（任选其一）
+export PATH="$PWD/tools/nvp-rs/target/release:$PATH"
+# 或：cargo install --path tools/nvp-rs
+
+# 方式 1：已有清单 + rustc/linker 产出的 PE32+
+cargo nvp pack -m manifest.json -p APP.EXE -r doc.md=doc.md -o APP.NVP
+
+# 方式 2：直接从 Cargo.toml 的 [package] / [package.metadata.nvp] 生成清单
+cargo nvp build --manifest-path programs/rustwei/Cargo.toml \
+  -p programs/build/RUSTWEI.EXE \
+  -o esp/NOVAOS/RUSTWEI.NVP
+
+cargo nvp info   APP.NVP
+cargo nvp verify APP.NVP
+cargo nvp unpack APP.NVP -d out/
+```
+
+`cargo nvp build` 读取 `name` / `version` / `description` / `license` /
+`homepage`，并支持在 `Cargo.toml` 里加 `[package.metadata.nvp]` 覆盖或补充：
+
+```toml
+[package.metadata.nvp]
+id = "nova.myapp"
+name = "My App"
+version = "1.0.0"
+tagline = "用 Rust 写的应用"
+color = "#7B61FF"
+```
+
+命令行 `--set key=value` 可再覆盖任意顶层字段（可重复）。如果不传 `-p`，
+工具会在 `target/<triple>/<profile>/` 下按 crate 名自动寻找刚编译好的 EXE。
+
+`programs/build_rust.bat` 已在链接 `RUSTWEI.EXE` 后自动执行
+`cargo nvp build`，同目录产出 `RUSTWEI.NVP`；把该 NVP 复制到
+`esp/NOVAOS/` 即可用 `run RUSTWEI.NVP` 启动。
 
 `/workspace/novaos-egui/nvp/build_nvp.py` 驱动五个正式包：版本、许可证、主页从
 `/workspace/craft/<app>/Cargo.toml` 的 `[workspace.package]` 直接读，清单与文档一起

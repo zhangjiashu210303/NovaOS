@@ -121,7 +121,12 @@ powershell -ExecutionPolicy Bypass -File tools\update-usb.ps1
 
 - `programs/rustwei` is a `#![no_std]` staticlib for `x86_64-pc-windows-msvc`.
   `programs/build_rust.bat` builds it and links `RUSTWEI.EXE` against
-  `programs/novaos.def` (documented in `programs/novaos_rust.h`).
+  `programs/novaos.def` (documented in `programs/novaos_rust.h`), then packs
+  `RUSTWEI.NVP` with the Rust NVP tool.
+- `tools/nvp-rs` is a dependency-free Rust implementation of the NVP format and
+  a `cargo nvp` subcommand. `cargo nvp build --manifest-path ... -p APP.EXE
+  -o APP.NVP` derives the package manifest from `Cargo.toml`, so a Rust
+  build can emit a launchable `.NVP` directly (byte-identical to `tools/nvp.py`).
 - `programs/ruststd` is a normal, dynamically linked Rust `std` binary built
   with `x86_64-pc-windows-msvc`.  `tools/build-ruststd.sh` (or
   `programs/build_ruststd.bat`) builds it, copies `RUSTSTD.EXE` into
@@ -135,6 +140,33 @@ loader TLS (`.tls` directory, `_tls_index`, TLS callbacks), per-thread
 working `VirtualFree`/`HeapReAlloc`, file read/write through `CreateFileW`,
 and functional SRWLock/CriticalSection/InitOnce/ConditionVariable objects.
 
+## Built-in media (ffmpeg / ffplay)
+
+A dependency-free media subsystem is compiled into the kernel.  It understands
+WAV (8/16/24/32-bit PCM or IEEE float), raw s16le stereo PCM, 24/32bpp BMP and
+raw RGB24.  No external library, PE program or NVP package is required:
+
+```text
+ffprobe DEMO.WAV                         print container and stream details
+ffmpeg -i DEMO.WAV -f pcm N:DEMO.PCM      decode/resample to 44.1 kHz stereo PCM
+ffmpeg -i DEMO.BMP -f rgb24 N:DEMO.RGB    decode BMP to raw RGB24
+ffmpeg -i DEMO.BMP -f bmp N:COPY.BMP      copy/convert images on the RAM drive
+ffplay -nodisp DEMO.WAV                  play through AC'97 without opening a window
+ffplay DEMO.BMP                          show the image in the Media Player window
+media                                    open the Media Player from the dock / Start menu
+```
+
+Any file under `esp/NOVAOS/` must be listed in `PROGRAMS.LST` to be preloaded
+into the boot filesystem.  `DEMO.WAV` and `DEMO.BMP` are included as ready-to-use
+fixtures.  Generated files land on the writable `N:` RAM drive, so conversions
+survive until reboot.  Media Player controls: `PLAY`, `STOP`, `CLOSE` buttons,
+`Space`/`P` to replay and `Esc` to close.
+
+PE programs can also call `nova_audio_ready`, `nova_audio_rate`,
+`nova_audio_play(frames, count, rate)` and `nova_audio_stop` (declared in
+`programs/novaos_rust.h` / `programs/novaos_api.h`); the kernel resamples any
+rate to the AC'97 DAC and plays interleaved stereo s16 frames.
+
 ## Status / limits
 
 - Real Intel/AMD/NVIDIA mode-setting is not implemented; only the generic LFB
@@ -144,6 +176,8 @@ and functional SRWLock/CriticalSection/InitOnce/ConditionVariable objects.
 - The Win32 layer covers static-CRT console programs, dynamically linked Rust
   `std` binaries and PE32+ DLLs; it still has no real windows, SEH unwinding,
   or GUI subsystem.
+- Built-in media covers uncompressed WAV/PCM/BMP/RGB only.  Compressed codecs
+  and containers (MP3, AAC, H.264, MP4, …) are not implemented.
 
 ## Python on NovaOS
 

@@ -209,7 +209,10 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP") ||
            // Document/image fixtures so apps can be handed a real file at launch.
            name_ends_with_ci(name, ".PDF") || name_ends_with_ci(name, ".JPG") ||
-           name_ends_with_ci(name, ".JPEG") || name_ends_with_ci(name, ".PNG");
+           name_ends_with_ci(name, ".JPEG") || name_ends_with_ci(name, ".PNG") ||
+           // Media fixtures for the built-in ffmpeg / ffplay commands.
+           name_ends_with_ci(name, ".WAV") || name_ends_with_ci(name, ".PCM") ||
+           name_ends_with_ci(name, ".BMP") || name_ends_with_ci(name, ".RGB");
 }
 
 static void u16_to_ascii(const CHAR16* src, char* dst, usize cap)

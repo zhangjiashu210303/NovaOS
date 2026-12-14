@@ -38,6 +38,7 @@ static const Pin k_pins[] = {
     { "GridCraft",  ICON_GRID,      -1, 3, "GRIDCRAFT.NVP" },
     { "NovaOffice", ICON_DOCUMENTS, -1, 3, "OFFICE.EXE" },
     { "NovaPaint",  ICON_PICTURES,  -1, 3, "PAINT.EXE"  },
+    { "媒体播放器", ICON_MUSIC,     WM_MEDIA,    0, nullptr },
     { "设置",       ICON_SETTINGS,  WM_SETTINGS, 0, nullptr },
     { "浏览器",     ICON_BROWSER,   WM_BROWSER, 0, nullptr },
     { "Wi-Fi",      ICON_WIFI,      WM_WIFI,    0, nullptr },

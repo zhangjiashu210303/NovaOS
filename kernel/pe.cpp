@@ -144,6 +144,13 @@ static void* api_alloc(unsigned long long n) { return kmalloc((usize)n, 16); }
 static unsigned api_width() { return (unsigned)GpuWidth(); }
 static unsigned api_height() { return (unsigned)GpuHeight(); }
 static void api_beep(unsigned hz) { AudioBeep(hz ? (u32)hz : 440u, 200); }
+static u32  api_audio_ready() { return AudioReady() ? 1u : 0u; }
+static u32  api_audio_rate() { return AudioSampleRate(); }
+static int  api_audio_play(const i16* frames, u32 count, u32 rate)
+{
+    return AudioPlayPcm(frames, count, rate) ? 0 : -1;
+}
+static void api_audio_stop() { AudioStop(); }
 // Run the RustPython PE on a script kept in the RAM drive and collect its
 // console output.  A GUI app calls this from its Run button.
 static void api_python_run(const char* script)
@@ -456,6 +463,10 @@ static const ApiEntry kApi[] = {
     { "nova_width",     reinterpret_cast<void (*)()>(api_width) },
     { "nova_height",    reinterpret_cast<void (*)()>(api_height) },
     { "nova_beep",      reinterpret_cast<void (*)()>(api_beep) },
+    { "nova_audio_ready", reinterpret_cast<void (*)()>(api_audio_ready) },
+    { "nova_audio_rate",  reinterpret_cast<void (*)()>(api_audio_rate) },
+    { "nova_audio_play",  reinterpret_cast<void (*)()>(api_audio_play) },
+    { "nova_audio_stop",  reinterpret_cast<void (*)()>(api_audio_stop) },
     { "nova_python_run", reinterpret_cast<void (*)()>(api_python_run) },
     { "nova_python_output", reinterpret_cast<void (*)()>(api_python_output) },
     { "nova_exit",      reinterpret_cast<void (*)()>(api_exit) },

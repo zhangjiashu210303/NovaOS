@@ -138,6 +138,13 @@ void WmInit(int screenW, int screenH)
     if (sh < 400) sh = 400;
     WmCreate(WM_SETTINGS, "设置", (g_screenW - sw) / 2,
              (g_screenH - barH - sh) / 2, sw, sh);
+    // Built-in media player (ffmpeg / ffplay front end).
+    int mediaW = g_screenW < 1440 ? 520 : 640;
+    int mediaH = g_screenH < 800 ? 360 : 440;
+    if (mediaW > g_screenW - 40) mediaW = g_screenW - 40;
+    if (mediaH > g_screenH - barH - 40) mediaH = g_screenH - barH - 40;
+    WmCreate(WM_MEDIA, "Media Player", (g_screenW - mediaW) / 2,
+             (g_screenH - barH - mediaH) / 2, mediaW, mediaH);
     // Only the terminal starts visible; the other views open from the bar.
     for (int k = 1; k < WM_KIND_COUNT; ++k) {
         if (k == WM_APP) continue;
@@ -521,6 +528,11 @@ void WmTitleGlyph(int kind, int x, int y, int size, u32 col)
         GpuDrawRect(cx - r, cy - r, r * 2, r * 2, col, 1);
         GpuDrawLine(cx - r, cy - r, cx - r / 2, cy - r - 2, col);
         GpuDrawLine(cx + r, cy - r, cx + r / 2, cy - r - 2, col);
+        break;
+    case WM_MEDIA:
+        GpuFillCircle(cx - r / 2, cy + r / 2, r / 2, col);
+        GpuFillRect(cx - r / 2, cy - r, 2, r + 2, col);
+        GpuDrawLine(cx - r / 2, cy - r, cx + r, cy - r + 2, col);
         break;
     default:
         GpuFillCircle(cx, cy, r - 1, col);

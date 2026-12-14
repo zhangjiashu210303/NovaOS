@@ -34,6 +34,7 @@
 #include "html.h"
 #include "browser_page.h"
 #include "net.h"
+#include "media.h"
 
 static const int MAX_LINES = 64;
 static const int LINE_CHARS = 128;
@@ -136,6 +137,10 @@ static void cmd_help()
          "  modes         list firmware GOP modes\n"
          "  tasks         task monitor\n"
          "  beep [hz]     play a tone on AC97\n"
+         "  ffmpeg -i IN [-f wav|pcm|bmp|rgb24] [-s WxH] OUT  convert media\n"
+         "  ffprobe FILE  show WAV/PCM/BMP stream information\n"
+         "  ffplay FILE   play WAV/PCM or view BMP in the media player\n"
+         "  media [FILE]  open the built-in media player\n"
          "  run <file>    run a .EXE (PE64), .NVP package or .CMD script\n"
          "  nvp           list installed NVP packages\n"
          "  nvp info <f>  print a package manifest\n"
@@ -336,6 +341,9 @@ static void run_command(const char* line)
         }
         AudioBeep(hz, 300);
         ShellPrint("AC97 tone: %u Hz\n", hz);
+    } else if (strcmp(cmd, "ffmpeg") == 0 || strcmp(cmd, "ffprobe") == 0 ||
+               strcmp(cmd, "ffplay") == 0 || strcmp(cmd, "media") == 0) {
+        MediaShell(cmd, arg);
     }     else if (strcmp(cmd, "3d") == 0)
         WmOpen(WM_3D);
     else if (strcmp(cmd, "gui") == 0 || strcmp(cmd, "term") == 0)
@@ -1050,6 +1058,10 @@ static void content_click(int kind, int mx, int my)
         SettingsClick(mx, my);
         return;
     }
+    if (kind == WM_MEDIA) {
+        MediaClick(mx, my);
+        return;
+    }
     if (kind != WM_WIFI)
         return;
     int idx = WmIndexByKind(WM_WIFI);
@@ -1091,6 +1103,8 @@ static void paint_content(int kind, int x, int y, int w, int h, int mx, int my)
         FilesDraw(x, y, w, h, mx, my);
     else if (kind == WM_SETTINGS)
         SettingsDraw(x, y, w, h, mx, my);
+    else if (kind == WM_MEDIA)
+        MediaDraw(x, y, w, h, mx, my);
     else if (kind == WM_3D) {
         float yaw = (float)((TimerTicks() / 3) & 63) * 0.09817f;
         float pitch = 0.45f + (float)((TimerTicks() / 7) & 31) * 0.0196f;
@@ -1122,7 +1136,7 @@ struct TaskButton {
 static int  g_btnAnim[TB_MAX] = { 0 };
 static bool g_btnAnimating = false;
 static const char* k_btnLabels[TB_MAX] = {
-    "开始", "搜索", "终端", "文件", "设置", "浏览器", "Wi-Fi", "监视器", "3D", "电源"
+    "开始", "搜索", "终端", "文件", "媒体", "设置", "浏览器", "Wi-Fi", "监视器", "3D", "电源"
 };
 
 // Shared dock geometry.  Layout, drawing and hit-testing all read this so a
@@ -1149,10 +1163,12 @@ static int taskbar_buttons(TaskButton* buttons)
     int pillY = g_lh - barH + (barH - pillH) / 2;
 
     // kind codes: 100 = search, 101 = power, 200 = start menu
-    static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_SETTINGS,
-                                 WM_BROWSER, WM_WIFI, WM_SYSTEM, WM_3D, 101 };
-    static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "SETTINGS",
-                                  "WEB", "WIFI", "SYSTEM", "3D", "PWR" };
+    static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_MEDIA,
+                                 WM_SETTINGS, WM_BROWSER, WM_WIFI, WM_SYSTEM,
+                                 WM_3D, 101 };
+    static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "MEDIA",
+                                  "SETTINGS", "WEB", "WIFI", "SYSTEM", "3D",
+                                  "PWR" };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
 
     int inner = 0;
@@ -1220,6 +1236,7 @@ static void task_icon(int kind, int x, int y, int size)
     case WM_WIFI:     id = ICON_WIFI;     break;
     case WM_SYSTEM:   id = ICON_COMPUTER; break;
     case WM_3D:       id = ICON_IMAGE;    break;
+    case WM_MEDIA:    id = ICON_MUSIC;    break;
     default:          id = ICON_GRID;     break;
     }
     IconDraw(id, x, y, size);
@@ -1507,6 +1524,7 @@ void ShellRun()
             bool terminalFront = front >= 0 && WmAt(front)->kind == WM_TERMINAL;
             bool settingsFront = front >= 0 && WmAt(front)->kind == WM_SETTINGS;
             bool filesFront = front >= 0 && WmAt(front)->kind == WM_FILES;
+            bool mediaFront = front >= 0 && WmAt(front)->kind == WM_MEDIA;
             bool appFront = front >= 0 && WmAt(front)->kind == WM_APP;
             // Start menu consumes all keyboard input while open.
             if (StartMenuIsOpen()) {
@@ -1524,6 +1542,10 @@ void ShellRun()
                 g_lastDraw = 0;
             }
             // Settings forwards navigation keys (Escape closes it).
+            else if (mediaFront) {
+                MediaKey(c);
+                g_lastDraw = 0;
+            }
             else if (settingsFront) {
                 SettingsKey(c);
                 g_lastDraw = 0;

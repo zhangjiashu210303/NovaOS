@@ -7,6 +7,10 @@ nova_alloc
 nova_width
 nova_height
 nova_beep
+nova_audio_ready
+nova_audio_rate
+nova_audio_play
+nova_audio_stop
 nova_exit
 nova_color
 nova_window_create

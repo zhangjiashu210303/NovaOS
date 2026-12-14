@@ -199,6 +199,112 @@ void AudioBeep(u32 frequency, u32 durationMs)
     irq_restore(flags);
 }
 
+u32 AudioSampleRate() { return SAMPLE_RATE; }
+
+void AudioStop()
+{
+    if (!AudioReady())
+        return;
+    outb(g_nabm + 0x1B, 0x00);          // stop bus-master DMA
+    outb(g_nabm + 0x1B, 0x02);          // reset PCM-out
+    for (volatile int i = 0; i < 256; ++i)
+        io_wait();
+    outb(g_nabm + 0x1B, 0x00);          // release reset
+}
+
+// Resample one frame index from `rate` to 44100 using linear interpolation.
+static i16 pcm_resample(const i16* src, u32 frameCount, u32 rate, u32 outIndex, u32 channel)
+{
+    u64 pos = (u64)outIndex * rate / SAMPLE_RATE;
+    u32 i = (u32)pos;
+    if (i >= frameCount)
+        return 0;
+    u32 next = i + 1 < frameCount ? i + 1 : i;
+    i32 a = src[i * 2 + channel];
+    i32 b = src[next * 2 + channel];
+    u32 frac = (u32)((pos - i) * 65536ull);
+    i32 v = a + (int)(((b - a) * (i32)frac) >> 16);
+    if (v > 32767) v = 32767;
+    if (v < -32768) v = -32768;
+    return (i16)v;
+}
+
+// Push up to 8 buffers through the AC'97 PCM-out DMA and wait for the last
+// descriptor to be consumed.  No IRQ is needed: CIV is polled.
+static bool pcm_play_chunk(const i16* frames, u32 count)
+{
+    u32 words = count * 2;
+    if (!words || words > (BUF_BYTES * BD_COUNT) / 2)
+        return false;
+
+    u64 flags = irq_save();
+    AudioStop();
+    u32 remaining = words;
+    u32 written = 0;
+    int used = 0;
+    for (int i = 0; i < BD_COUNT && remaining; ++i) {
+        u32 chunk = remaining > (BUF_BYTES / 2) ? (BUF_BYTES / 2) : remaining;
+        u16* dst = (u16*)g_buffers + (usize)i * (BUF_BYTES / 2);
+        for (u32 w = 0; w < chunk; ++w)
+            dst[w] = (u16)frames[written + w];
+        g_bdl[i].address = (u32)(usize)dst;
+        g_bdl[i].samples = (u16)chunk;
+        g_bdl[i].flags = 0;
+        written += chunk;
+        remaining -= chunk;
+        used = i + 1;
+    }
+    if (used)
+        g_bdl[used - 1].flags = 0x4000;      // EOL: halt after the last buffer
+
+    outd((u32)g_nabm + 0x10, (u32)(usize)g_bdl);
+    outb(g_nabm + 0x15, (u8)(used - 1));
+    outw(g_nabm + 0x16, 0x1F);
+    outb(g_nabm + 0x1B, 0x01);
+
+    u32 last = (u32)(used - 1);
+    for (volatile u32 spin = 0; spin < 8000000u; ++spin) {
+        u32 civ = inb(g_nabm + 0x14);
+        if (civ >= last)
+            break;
+        io_wait();
+    }
+    for (volatile int i = 0; i < 512; ++i)
+        io_wait();
+    AudioStop();
+    irq_restore(flags);
+    return true;
+}
+
+bool AudioPlayPcm(const i16* frames, u32 frameCount, u32 sampleRate)
+{
+    if (!AudioReady() || !frames || !frameCount || !sampleRate)
+        return false;
+    u64 total = (u64)frameCount * SAMPLE_RATE / sampleRate;
+    if (!total)
+        return false;
+    const u32 maxFrames = (BUF_BYTES * BD_COUNT) / 4;   // 8192 stereo frames
+
+    i16* resampled = (i16*)kmalloc(sizeof(i16) * 2 * maxFrames, 16);
+    if (!resampled)
+        return false;
+    for (u64 at = 0; at < total; at += maxFrames) {
+        u32 chunk = (u32)(total - at < maxFrames ? total - at : maxFrames);
+        for (u32 f = 0; f < chunk; ++f) {
+            resampled[f * 2 + 0] =
+                pcm_resample(frames, frameCount, sampleRate, (u32)(at + f), 0);
+            resampled[f * 2 + 1] =
+                pcm_resample(frames, frameCount, sampleRate, (u32)(at + f), 1);
+        }
+        if (!pcm_play_chunk(resampled, chunk)) {
+            kfree(resampled);
+            return false;
+        }
+    }
+    kfree(resampled);
+    return true;
+}
+
 void AudioChime()
 {
     if (!AudioReady())
