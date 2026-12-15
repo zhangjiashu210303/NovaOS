@@ -25,6 +25,41 @@ static int g_crtCommode = 0;
 static int g_crtFmode = 0;
 static int g_crtNewMode = 0;
 
+// Real atexit registry.  MSVC passes an opaque table pointer to the
+// _register_onexit_function family, but many programs also call plain atexit.
+// Both funnel into this single LIFO stack so exit/cexit actually run handlers
+// (the previous stubs silently dropped every registration).
+static void** g_crtAtExit = nullptr;
+static int g_crtAtExitCount = 0;
+static int g_crtAtExitCap = 0;
+
+static int crt_atexit_push(void* fn)
+{
+    if (!fn) return 0;
+    if (g_crtAtExitCount >= g_crtAtExitCap) {
+        int cap = g_crtAtExitCap ? g_crtAtExitCap * 2 : 32;
+        void** n = (void**)mem_alloc((usize)cap * sizeof(void*));
+        if (!n) return -1;
+        if (g_crtAtExit)
+            memcpy(n, g_crtAtExit, (usize)g_crtAtExitCount * sizeof(void*));
+        g_crtAtExit = n;
+        g_crtAtExitCap = cap;
+    }
+    g_crtAtExit[g_crtAtExitCount++] = fn;
+    return 0;
+}
+static void crt_atexit_run()
+{
+    // LIFO, and re-entrant safe: clear the count first so a handler that calls
+    // atexit again does not corrupt iteration.
+    int n = g_crtAtExitCount;
+    g_crtAtExitCount = 0;
+    for (int i = n - 1; i >= 0; --i) {
+        void (*fn)() = (void (*)())(usize)g_crtAtExit[i];
+        if (fn) fn();
+    }
+}
+
 // _initterm/_initterm_e walk the compiler-generated table of initialisers.
 static void w_crt_initterm(void** first, void** last)
 {
@@ -43,11 +78,11 @@ static int w_crt_initterm_e(void** first, void** last)
 static int w_crt_initialize_onexit_table(void* table) { (void)table; return 0; }
 static int w_crt_register_onexit_function(void* table, void* fn)
 {
-    (void)table; (void)fn;
-    return 0;
+    (void)table;
+    return crt_atexit_push(fn);
 }
-static int w_crt_atexit(void* fn) { (void)fn; return 0; }
-static int w_crt_register_tl_atexit(void* fn) { (void)fn; return 0; }
+static int w_crt_atexit(void* fn) { return crt_atexit_push(fn); }
+static int w_crt_register_tl_atexit(void* fn) { return crt_atexit_push(fn); }
 
 static int w_crt_set_app_type(int type) { (void)type; return 0; }
 static int w_crt_set_fmode(int mode) { g_crtFmode = mode; return 0; }
@@ -68,12 +103,13 @@ static int* w_crt_p_commode() { return &g_crtCommode; }
 
 static void w_crt_exit(int code)
 {
+    crt_atexit_run();                    // run registered handlers before exit
     if (g_exitFn) g_exitFn(code);
     for (;;) thread_yield();
 }
 static void w_crt_c_exit(int code) { w_crt_exit(code); }
 static void w_crt_exit2(int code) { w_crt_exit(code); }
-static void w_crt_cexit() {}
+static void w_crt_cexit() { crt_atexit_run(); } // handlers + flush, no exit
 static void w_crt_terminate() { w_crt_exit(3); }
 static int w_crt_seh_filter(int code, void* info) { (void)code; (void)info; return 0; }
 

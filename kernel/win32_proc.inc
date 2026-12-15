@@ -14,7 +14,12 @@ static void w_SetLastError(u32 e)
 
 static void* w_GetCurrentProcess() { return (void*)(usize)-1; }
 static void* w_GetCurrentThread() { return (void*)(usize)-2; }
-static u32   w_GetCurrentProcessId() { return 1; }
+// Pseudo-handles -1/-2 above are Windows-legal; the IDs below are real.
+static u32   w_GetCurrentProcessId()
+{
+    Task* t = CurrentTask();
+    return t ? (u32)t->id : 1u;
+}
 static u32   w_GetCurrentThreadId() { return TebThreadId(TebCurrent()); }
 static int   w_IsThreadAFiber() { return 0; }
 

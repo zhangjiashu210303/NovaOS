@@ -6,6 +6,53 @@ static u64 w_ret1() { return 1; }
 static u64 w_fake() { return 0x9000; }
 static void w_nop() {}
 
+// ---------------------------------------------------------------------------
+// Real process / thread / system timing and IDs, backed by the scheduler.
+// These used to be bound straight to w_ret1 (TRUE with no data written), so
+// callers received success but zeroed/untouched output buffers.  FILETIME is
+// 100 ns units since 1601-01-01; NovaOS tick is 10 ms, i.e. 100000 units.
+// ---------------------------------------------------------------------------
+static const u64 W_FILETIME_EPOCH = 132000000000000000ULL; // 1601 -> 1970 offset
+static u64 w_filetime_now() { return W_FILETIME_EPOCH + TimerTicks() * 100000ull; }
+
+static u32 w_GetProcessId(void* /*proc*/)
+{
+    Task* t = CurrentTask();
+    return t ? (u32)t->id : 1u;
+}
+static u32 w_GetThreadId(void* /*thread*/) { return w_GetProcessId(nullptr); }
+
+static int w_GetProcessTimes(void* /*proc*/, u64* create, u64* exit,
+                             u64* kernel, u64* user)
+{
+    Task* t = CurrentTask();
+    u64 cpu = t ? (u64)t->slices * 100000ull : 0ull; // consumed CPU time
+    if (create) *create = w_filetime_now();
+    if (exit)   *exit = 0;                           // still running
+    if (kernel) *kernel = cpu;
+    if (user)   *user = 0;                           // no user/kernel split
+    return 1;
+}
+static int w_GetThreadTimes(void* thread, u64* create, u64* exit,
+                            u64* kernel, u64* user)
+{
+    return w_GetProcessTimes(thread, create, exit, kernel, user);
+}
+static int w_GetSystemTimes(u64* idle, u64* kernel, u64* user)
+{
+    u64 busy = 0;
+    for (int i = 0; i < TaskCount(); ++i) {
+        Task* t = TaskAt(i);
+        if (t) busy += (u64)t->slices;
+    }
+    u64 total = TimerTicks();
+    u64 idleTicks = total > busy ? total - busy : 0;
+    if (idle)   *idle = W_FILETIME_EPOCH + idleTicks * 100000ull;
+    if (kernel) *kernel = W_FILETIME_EPOCH + busy * 100000ull;
+    if (user)   *user = W_FILETIME_EPOCH;            // no user/system split
+    return 1;
+}
+
 static u32 w_GetSystemDirectoryA(char* buf, u32 cap)
 {
     const char* s = "C:\\SYSTEM";
@@ -128,18 +175,111 @@ static int w_SetProcessWorkingSetSize(void* p, usize min, usize max)
     (void)p; (void)min; (void)max;
     return 1;
 }
+// ---------------------------------------------------------------------------
+// Toolhelp32 snapshots, backed by the real scheduler task table.  A snapshot
+// handle is a small heap object holding the snapshot kind and a cursor.  The
+// PROCESSENTRY32 layouts below follow the Win32 x64 ABI so callers can read
+// PID / thread count / exe name straight from the kernel's task list.
+// ---------------------------------------------------------------------------
+struct ToolhelpSnap {
+    u32 kind;                            // TH32CS_SNAPPROCESS etc.
+    u32 cursor;
+    u32 magic;
+};
+static const u32 TOOLHELP_MAGIC = 0x5448534EU;  // "THSN"
+static ToolhelpSnap* g_snaps[16];
+
 static void* w_CreateToolhelp32Snapshot(u32 flags, u32 pid)
 {
-    (void)flags; (void)pid;
-    seterr(6);
+    (void)pid;
+    ToolhelpSnap* s = (ToolhelpSnap*)mem_alloc(sizeof(ToolhelpSnap));
+    if (!s) { seterr(8); return H_INVALID; }
+    s->kind = flags;
+    s->cursor = 0;
+    s->magic = TOOLHELP_MAGIC;
+    for (int i = 0; i < 16; ++i) {
+        if (!g_snaps[i]) { g_snaps[i] = s; return s; }
+    }
     return H_INVALID;
 }
-static int w_Process32First(void* s, void* e) { (void)s; (void)e; return 0; }
-static int w_Process32Next(void* s, void* e) { (void)s; (void)e; return 0; }
-static int w_Thread32First(void* s, void* e) { (void)s; (void)e; return 0; }
-static int w_Thread32Next(void* s, void* e) { (void)s; (void)e; return 0; }
+static ToolhelpSnap* toolhelp_snap(void* h)
+{
+    if (!h || h == H_INVALID) return nullptr;
+    ToolhelpSnap* s = (ToolhelpSnap*)h;
+    return s->magic == TOOLHELP_MAGIC ? s : nullptr;
+}
+// Fill PROCESSENTRY32[A/W] from task index.  Returns false when exhausted.
+static int toolhelp_proc_entry(ToolhelpSnap* s, void* e, bool wide)
+{
+    int idx = (int)s->cursor;
+    if (idx < 0 || idx >= TaskCount()) return 0;
+    Task* t = TaskAt(idx);
+    if (!t) return 0;
+    s->cursor = (u32)(idx + 1);
+    if (!e) return 1;
+
+    u8* p = (u8*)e;
+    u32 entrySize = wide ? 564u : 304u;
+    *(u32*)(p + 0) = entrySize;           // dwSize (caller sets; keep if larger)
+    *(u32*)(p + 4) = 0;                   // cntUsage
+    *(u32*)(p + 8) = (u32)t->id;          // th32ProcessID
+    *(u64*)(p + 16) = 0;                  // th32DefaultHeapID
+    *(u32*)(p + 24) = 0;                  // th32ModuleID
+    *(u32*)(p + 28) = 1;                  // cntThreads (NovaOS: one thread/task)
+    *(u32*)(p + 32) = 1;                  // th32ParentProcessID (kernel-main)
+    *(i32*)(p + 36) = 0;                  // pcPriClassBase
+    *(u32*)(p + 40) = 0;                  // dwFlags
+    usize n = strlen(t->name);
+    if (n >= 260) n = 259;
+    if (wide) {
+        a2w(t->name, (u16*)(p + 44), (int)n);
+        ((u16*)(p + 44))[n] = 0;
+    } else {
+        memcpy(p + 44, t->name, n);
+        p[44 + n] = 0;
+    }
+    return 1;
+}
+static int w_Process32First(void* s, void* e)
+{
+    ToolhelpSnap* snap = toolhelp_snap(s);
+    if (!snap) return 0;
+    snap->cursor = 0;
+    return toolhelp_proc_entry(snap, e, false);
+}
+static int w_Process32Next(void* s, void* e)
+{
+    ToolhelpSnap* snap = toolhelp_snap(s);
+    return snap ? toolhelp_proc_entry(snap, e, false) : 0;
+}
+static int w_Thread32First(void* s, void* e)
+{
+    ToolhelpSnap* snap = toolhelp_snap(s);
+    if (!snap) return 0;
+    snap->cursor = 0;
+    return toolhelp_proc_entry(snap, e, false); // one thread per task
+}
+static int w_Thread32Next(void* s, void* e)
+{
+    ToolhelpSnap* snap = toolhelp_snap(s);
+    return snap ? toolhelp_proc_entry(snap, e, false) : 0;
+}
 static int w_Module32First(void* s, void* e) { (void)s; (void)e; return 0; }
 static int w_Module32Next(void* s, void* e) { (void)s; (void)e; return 0; }
+// Wide variants (PROCESSENTRY32W / 564-byte layout).  Declared here so the
+// earlier pycompat.inc stubs can forward to them.
+static int toolhelp_proc_first_w(void* s, void* e)
+{
+    ToolhelpSnap* snap = toolhelp_snap(s);
+    if (!snap) return 0;
+    snap->cursor = 0;
+    return toolhelp_proc_entry(snap, e, true);
+}
+static int toolhelp_proc_next_w(void* s, void* e)
+{
+    ToolhelpSnap* snap = toolhelp_snap(s);
+    return snap ? toolhelp_proc_entry(snap, e, true) : 0;
+}
 static int w_DeviceIoControl(void* d, u32 code, void* in, u32 inN,
                              void* out, u32 outN, u32* ret, void* ov)
 {
@@ -481,11 +621,11 @@ static const ApiEntry kWin32Api1[] = {
     A("Beep", w_Beep)
     A("GetLastError", w_GetLastError)
     A("SetLastError", w_SetLastError)
-    A("GetProcessTimes", w_ret1)
-    A("GetThreadTimes", w_ret1)
-    A("GetProcessId", w_ret1)
-    A("GetThreadId", w_ret1)
-    A("GetSystemTimes", w_ret1)
+    A("GetProcessTimes", w_GetProcessTimes)
+    A("GetThreadTimes", w_GetThreadTimes)
+    A("GetProcessId", w_GetProcessId)
+    A("GetThreadId", w_GetThreadId)
+    A("GetSystemTimes", w_GetSystemTimes)
     A("FlushInstructionCache", w_ret1)
 
     // Module / library

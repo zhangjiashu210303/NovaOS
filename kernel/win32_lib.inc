@@ -166,23 +166,73 @@ static int w_IsValidLocale(u32 locale, u32 flags)
     (void)flags;
     return locale == 0x0409 ? 1 : 0;
 }
+// Common LCTYPE values (en-US only, the single locale NovaOS reports).
+static const char* locale_info_a(u32 type)
+{
+    switch (type) {
+    case 0x0002: return "en";            // LOCALE_SISO639LANGNAME
+    case 0x0004: return "US";            // LOCALE_SISO3166CTRYNAME
+    case 0x000A: return "English";       // LOCALE_SENGLANGUAGE
+    case 0x000E: return "United States"; // LOCALE_SENGCOUNTRY
+    case 0x0012: return "en-US";         // LOCALE_SENGLANGUAGE2 / NAME
+    case 0x1009: return "English (United States)"; // LOCALE_SLANGUAGE
+    case 0x000C: return "";              // LOCALE_SABBREVLANGNAME
+    case 0x001D: return ".";             // LOCALE_SDECIMAL
+    case 0x001F: return ",";             // LOCALE_STHOUSAND
+    case 0x000D: return "0409";          // LOCALE_ILANGUAGE
+    default: return nullptr;
+    }
+}
+static int copy_a(char* buf, int cch, const char* s)
+{
+    if (!s) return 0;
+    usize n = strlen(s);
+    if (buf && cch > 0) {
+        usize c = n < (usize)cch ? n : (usize)(cch - 1);
+        memcpy(buf, s, c);
+        buf[c] = 0;
+    }
+    return (int)n + 1;                   // includes terminating NUL
+}
 static int w_GetLocaleInfoA(u32 locale, u32 type, char* buf, int cch)
 {
-    (void)locale; (void)type; (void)buf; (void)cch;
-    return 0;
+    if (locale != 0x0409 && locale != 0) return 0;
+    return copy_a(buf, cch, locale_info_a(type));
 }
 static int w_GetLocaleInfoW(u32 locale, u32 type, u16* buf, int cch)
 {
-    (void)locale; (void)type; (void)buf; (void)cch;
-    return 0;
+    const char* s = (locale == 0x0409 || locale == 0) ? locale_info_a(type) : nullptr;
+    if (!s) return 0;
+    usize n = strlen(s);
+    if (buf && cch > 0) {
+        usize c = n < (usize)cch ? n : (usize)(cch - 1);
+        a2w(s, buf, (int)cch);
+        buf[c] = 0;
+    }
+    return (int)n + 1;
 }
 static int w_GetLocaleInfoEx(const u16* locale, u32 type, u16* buf, int cch)
 {
-    (void)locale; (void)type; (void)buf; (void)cch;
-    return 0;
+    // Accept "en-US" / nullptr as the default locale.
+    return w_GetLocaleInfoW(0x0409, type, buf, cch);
 }
-static int w_EnumSystemLocalesA(void* cb, u32 flags) { (void)cb; (void)flags; return 0; }
-static int w_EnumSystemLocalesW(void* cb, u32 flags) { (void)cb; (void)flags; return 0; }
+// Locale enumeration callback convention: BOOL CALLBACK(u16* or char* locale).
+static int w_EnumSystemLocalesA(void* cb, u32 flags)
+{
+    (void)flags;
+    if (!cb) return 0;
+    char loc[16] = "0409";
+    int (*fn)(char*) = (int (*)(char*))(usize)cb;
+    return fn(loc) ? 1 : 0;
+}
+static int w_EnumSystemLocalesW(void* cb, u32 flags)
+{
+    (void)flags;
+    if (!cb) return 0;
+    u16 loc[16] = { '0','4','0','9', 0 };
+    int (*fn)(u16*) = (int (*)(u16*))(usize)cb;
+    return fn(loc) ? 1 : 0;
+}
 
 static u32 w_FormatMessageA(u32 flags, const void* src, u32 msgId, u32 lang,
                             char* buf, u32 size, va_list* args)

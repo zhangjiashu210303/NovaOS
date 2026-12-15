@@ -427,10 +427,14 @@ static u32 w_GetFinalPathNameByHandleW(void* h, u16* buf, u32 cap, u32 flags)
     buf[n] = 0;
     return n;
 }
+// Toolhelp wide variants are implemented in win32_api.inc (included later);
+// forward-declare and delegate to the real scheduler-backed versions.
+static int toolhelp_proc_first_w(void* snap, void* entry);
+static int toolhelp_proc_next_w(void* snap, void* entry);
 static int w_Module32FirstW(void* snap, void* entry) { (void)snap; (void)entry; return 0; }
 static int w_Module32NextW(void* snap, void* entry) { (void)snap; (void)entry; return 0; }
-static int w_Process32FirstW(void* snap, void* entry) { (void)snap; (void)entry; return 0; }
-static int w_Process32NextW(void* snap, void* entry) { (void)snap; (void)entry; return 0; }
+static int w_Process32FirstW(void* snap, void* entry) { return toolhelp_proc_first_w(snap, entry); }
+static int w_Process32NextW(void* snap, void* entry) { return toolhelp_proc_next_w(snap, entry); }
 static void* w_OpenProcess(u32 access, int inherit, u32 pid)
 {
     (void)access; (void)inherit; (void)pid;
