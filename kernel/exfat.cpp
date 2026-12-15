@@ -87,20 +87,36 @@ static bool probe(u64 lba)
     if (!read_sectors(lba, 1, boot)) return false;
     if (memcmp(boot + 3, "EXFAT   ", 8)) return false;
     g_vol.lba = lba;
-    g_vol.bps = 1u << boot[0x0C];
-    g_vol.spc = 1u << boot[0x0D];
-    u32 reserved = rd16(boot + 0x0E);
-    g_vol.fatSectors = rd32(boot + 0x18);
-    g_vol.fatLba = lba + rd32(boot + 0x14);
-    g_vol.heapLba = lba + rd32(boot + 0x1C);
-    g_vol.clusters = rd32(boot + 0x20);
-    g_vol.rootCluster = rd32(boot + 0x24);
+    // exFAT Boot Parameter Block layout (VBR):
+    //   0x40 partition offset, 0x48 volume length, 0x50 FAT offset,
+    //   0x54 FAT length, 0x58 cluster heap offset, 0x5C cluster count,
+    //   0x60 first root-dir cluster, 0x6C SectorShift, 0x6D ClusterShift.
+    u32 fatOff, fatLen, heapOff, clusters, root;
+    u8 sectorShift = boot[0x6C], clusterShift = boot[0x6D];
+    if (sectorShift >= 9 && sectorShift <= 12 && clusterShift >= 0 && clusterShift <= 12) {
+        // Standard/current layout (exfatprogs, Windows).
+        fatOff = rd32(boot + 0x50); fatLen = rd32(boot + 0x54);
+        heapOff = rd32(boot + 0x58); clusters = rd32(boot + 0x5C);
+        root = rd32(boot + 0x60);
+    } else {
+        // Early layout variant: shifts at 0x48/0x49, fields at 0x4C/0x50/0x54/0x58/0x5C.
+        sectorShift = boot[0x48]; clusterShift = boot[0x49];
+        fatOff = rd32(boot + 0x4C); fatLen = rd32(boot + 0x50);
+        heapOff = rd32(boot + 0x54); clusters = rd32(boot + 0x58);
+        root = rd32(boot + 0x5C);
+    }
+    g_vol.bps = 1u << sectorShift;
+    g_vol.spc = 1u << clusterShift;
+    g_vol.fatSectors = fatLen;
+    g_vol.fatLba = lba + fatOff;
+    g_vol.heapLba = lba + heapOff;
+    g_vol.clusters = clusters;
+    g_vol.rootCluster = root;
     if (g_vol.bps != 512 || g_vol.spc == 0 || g_vol.fatSectors == 0 ||
         g_vol.rootCluster < 2 || g_vol.clusters > 0xFFFFFF) {
         serial_printf("EXFAT: bad BPB at LBA %u\n", (u32)lba);
         return false;
     }
-    (void)reserved;
     serial_printf("EXFAT: LBA=%u bps=%u spc=%u clusters=%u root=%u\n",
                   (u32)lba, g_vol.bps, g_vol.spc, g_vol.clusters, g_vol.rootCluster);
     return true;

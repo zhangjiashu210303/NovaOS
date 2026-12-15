@@ -2,6 +2,7 @@
 #include "ntfs.h"
 #include "bootfs.h"
 #include "exfat.h"
+#include "fat32.h"
 #include "ramfs.h"
 #include "format.h"
 
@@ -51,13 +52,17 @@ static int fs_ci_cmp(const char* a, const char* b)
 
 bool FsReady()
 {
-    return NtfsReady() || BootFsReady() || RamFsCount() > 0;
+    return NtfsReady() || ExfatReady() || Fat32Ready() || BootFsReady() || RamFsCount() > 0;
 }
 
 const char* FsSource()
 {
+    if (NtfsReady() && Fat32Ready() && BootFsReady())
+        return "ESP preload + NTFS + FAT32 + exFAT read-only + RAM drive";
     if (NtfsReady() && BootFsReady())
-        return "ESP preload + NTFS read-only + RAM drive";
+        return "ESP preload + NTFS/FAT32/exFAT read-only + RAM drive";
+    if (Fat32Ready())
+        return "FAT32 + exFAT read-only + RAM drive";
     if (NtfsReady())
         return "NTFS read-only + RAM drive";
     if (BootFsReady())
@@ -77,6 +82,10 @@ usize FsFileSize(const char* name)
         n = ExfatFileSize(base);
         if (n) return n;
     }
+    if (Fat32Ready()) {
+        n = Fat32FileSize(base);
+        if (n) return n;
+    }
     if (NtfsReady()) return NtfsFileSize(base);
     return 0;
 }
@@ -91,6 +100,10 @@ usize FsReadFile(const char* name, void* out, usize cap)
     if (n) return n;
     if (ExfatReady()) {
         n = ExfatReadFile(base, out, cap);
+        if (n) return n;
+    }
+    if (Fat32Ready()) {
+        n = Fat32ReadFile(base, out, cap);
         if (n) return n;
     }
     if (NtfsReady()) return NtfsReadFile(base, (char*)out, cap);
@@ -113,8 +126,8 @@ void FsList(char* out, usize cap)
         out[used] = 0;
     };
 
-    char (*names)[64] = new char[NtfsReady() ? 128 : 64][64];
-    u64* sizes = new u64[NtfsReady() ? 128 : 64];
+    char (*names)[64] = new char[128][64];
+    u64* sizes = new u64[128];
     int total = 0;
 
     for (int i = 0; i < BootFsCount(); ++i) {
@@ -141,6 +154,23 @@ void FsList(char* out, usize cap)
             sizes[total] = esizes[i];
             ++total;
             add(names[total - 1], sizes[total - 1], "exFAT");
+        }
+    }
+
+    if (Fat32Ready() && total < 128) {
+        char fnames[64][64];
+        u64 fsizes[64];
+        int f = Fat32Snapshot(fnames, fsizes, 64);
+        for (int i = 0; i < f && total < 128; ++i) {
+            bool dup = false;
+            for (int j = 0; j < total; ++j)
+                if (fs_ci_cmp(fnames[i], names[j]) == 0) dup = true;
+            if (dup) continue;
+            strncpy(names[total], fnames[i], 63);
+            names[total][63] = 0;
+            sizes[total] = fsizes[i];
+            ++total;
+            add(names[total - 1], sizes[total - 1], "FAT32");
         }
     }
 

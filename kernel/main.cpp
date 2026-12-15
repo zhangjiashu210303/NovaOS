@@ -11,6 +11,7 @@
 #include "ata.h"
 #include "ntfs.h"
 #include "exfat.h"
+#include "fat32.h"
 #include "fs.h"
 #include "bootfs.h"
 #include "audio.h"
@@ -1046,6 +1047,7 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     AtaInit();
     NtfsInit();
     ExfatInit();
+    Fat32Init();
 
     GpuConfig gpuCfg;
     GpuConfigDefaults(&gpuCfg);

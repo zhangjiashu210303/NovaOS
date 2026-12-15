@@ -171,8 +171,11 @@ rate to the AC'97 DAC and plays interleaved stereo s16 frames.
 
 - Real Intel/AMD/NVIDIA mode-setting is not implemented; only the generic LFB
   and GOP fallback are available on such hardware.
-- NTFS is read-only; the exFAT data partition and USB mass storage are not yet
-  readable by the kernel (programs boot from the ESP preload).
+- NTFS, FAT32 and exFAT data partitions are readable (read-only) by the kernel
+  via the legacy ATA/IDE controller; USB mass storage (xHCI MSC/BOT) is detected
+  at the controller level but has no bulk-data stack yet, so a bootable USB
+  runs programs from the ESP preload rather than reading the exFAT data volume
+  over USB. AHCI/NVMe and ReFS are not implemented.
 - The Win32 layer covers static-CRT console programs, dynamically linked Rust
   `std` binaries and PE32+ DLLs; it still has no real windows, SEH unwinding,
   or GUI subsystem.

@@ -73,6 +73,7 @@ def main():
     ap.add_argument('--bios', action='store_true', help='use -bios FW instead of pflash pair')
     ap.add_argument('--after', type=float, default=3.0)
     ap.add_argument('--hold', type=float, default=3.0)
+    ap.add_argument('--disk', default='', help='custom IDE data disk (default: disk/ntfs.img)')
     args = ap.parse_args()
 
     os.chdir(ROOT)
@@ -106,13 +107,16 @@ def main():
         '-serial', 'file:' + serial,
         '-monitor', 'tcp:127.0.0.1:4444,server,nowait',
     ]
-    # Attach the NTFS data disk if present (pre-exe template is copied once).
-    ntfs = os.path.join(ROOT, 'disk', 'ntfs.img')
+    # Attach the data disk: --disk override, else the default NTFS image.
+    data_disk = args.disk or os.path.join(ROOT, 'disk', 'ntfs.img')
+    if args.disk and not os.path.isabs(data_disk):
+        data_disk = os.path.join(ROOT, data_disk)
     pre = os.path.join(ROOT, 'disk', 'ntfs.img.pre-exe')
-    if not os.path.exists(ntfs) and os.path.exists(pre):
+    ntfs = os.path.join(ROOT, 'disk', 'ntfs.img')
+    if not args.disk and not os.path.exists(ntfs) and os.path.exists(pre):
         shutil.copy(pre, ntfs)
-    if os.path.exists(ntfs):
-        cmd += ['-drive', 'file=' + ntfs + ',format=raw,if=ide,index=2']
+    if os.path.exists(data_disk):
+        cmd += ['-drive', 'file=' + data_disk + ',format=raw,if=ide,index=2']
 
     print('CMD:', ' '.join(cmd))
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
