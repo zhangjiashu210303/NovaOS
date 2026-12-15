@@ -1,0 +1,47 @@
+[package]
+name = "egui-apps"
+version = "0.1.0"
+edition = "2021"
+description = "Arke / Argus UI replicas built with egui for NovaOS"
+
+[[bin]]
+name = "arke_ui"
+path = "src/bin/arke.rs"
+
+[[bin]]
+name = "argus_ui"
+path = "src/bin/argus.rs"
+
+[[bin]]
+name = "ARGUSUI"
+path = "src/bin/argus_novaos.rs"
+# NovaOS 专用入口（no_main + mainCRTStartup），只在 windows-msvc 目标构建。
+# Linux host 默认跳过它；交叉编译时用 --bin ARGUSUI 显式指定。
+required-features = ["novaos_pe"]
+
+[features]
+novaos_pe = []
+
+[lib]
+name = "egui_apps"
+path = "src/lib.rs"
+
+[dependencies]
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+epaint = { version = "0.37", default-features = false }
+
+# 用原版 SVG 逐像素栅格化图标（已验证可交叉编译到 windows-msvc）
+resvg = "=0.46.0"
+
+# Host PNG 输出 / NovaOS PE 都用纯 Rust 的 image
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# NovaOS PE 目标的 CRT shim 需要的 libm 实现
+libm = "0.2"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

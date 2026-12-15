@@ -37,6 +37,28 @@ void nova_print_int(int64_t v);
 // Milliseconds-ish scheduler ticks since boot.
 uint32_t nova_ticks(void);
 
+// ---- Real process / system telemetry (for the built-in task manager) -------
+// One live kernel task.  Layout must match kernel/pe.cpp::NovaProcInfo.
+typedef struct {
+    uint64_t id;
+    uint64_t slices;
+    char     name[32];
+    uint32_t alive;
+    uint32_t reserved;
+} nova_proc_info_t;
+// Aggregate system counters.  Matches kernel/pe.cpp::NovaSysInfo.
+typedef struct {
+    uint32_t ticks;
+    uint32_t proc_count;
+    uint32_t mem_total_mb;
+    uint32_t heap_used_kb;
+    uint32_t heap_cap_kb;
+    uint32_t reserved[3];
+} nova_sys_info_t;
+unsigned nova_proc_count(void);
+int      nova_proc_info(unsigned index, nova_proc_info_t* out);
+void     nova_sys_info(nova_sys_info_t* out);
+
 // Allocate `size` bytes from the kernel heap (16-byte aligned).  Returns 0 on
 // failure.  Memory is not reclaimed when the program exits yet.
 void* nova_alloc(uint64_t size);

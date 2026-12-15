@@ -51,6 +51,7 @@ void glFlush();
 #include "fs.h"
 #include "bootfs.h"
 #include "heap.h"
+#include "sysmem.h"
 #include "shell.h"
 #include "gpu.h"
 #include "audio.h"
@@ -140,6 +141,51 @@ static void api_print_int(long long v)
     api_write(buf);
 }
 static unsigned api_ticks() { return (unsigned)TimerTicks(); }
+
+// Real process / system telemetry for the built-in task manager.
+// Layout is fixed and mirrors programs/novaos_rust.h + the egui NovaOS binding.
+struct NovaProcInfo {
+    u64 id;
+    u64 slices;
+    char name[32];
+    u32 alive;
+    u32 reserved;
+};
+struct NovaSysInfo {
+    u32 ticks;          // TimerTicks (100 Hz-ish)
+    u32 proc_count;     // TaskCount()
+    u32 mem_total_mb;   // SystemMemoryMb()
+    u32 heap_used_kb;   // HeapUsed()/1024
+    u32 heap_cap_kb;    // HeapCapacity()/1024
+    u32 reserved[3];
+};
+// Returns number of live tasks written (one snapshot entry per Task slot).
+static unsigned api_proc_count() { return (unsigned)TaskCount(); }
+static int api_proc_info(unsigned index, NovaProcInfo* out)
+{
+    if (!out || index >= (unsigned)TaskCount()) return -1;
+    Task* t = TaskAt((int)index);
+    if (!t) return -1;
+    out->id = t->id;
+    out->slices = t->slices;
+    usize n = strlen(t->name);
+    if (n >= sizeof(out->name)) n = sizeof(out->name) - 1;
+    memcpy(out->name, t->name, n);
+    out->name[n] = 0;
+    out->alive = t->alive ? 1u : 0u;
+    out->reserved = 0;
+    return 0;
+}
+static void api_sys_info(NovaSysInfo* out)
+{
+    if (!out) return;
+    out->ticks = (u32)TimerTicks();
+    out->proc_count = (u32)TaskCount();
+    out->mem_total_mb = SystemMemoryMb();
+    out->heap_used_kb = (u32)(HeapUsed() / 1024);
+    out->heap_cap_kb = (u32)(HeapCapacity() / 1024);
+    out->reserved[0] = out->reserved[1] = out->reserved[2] = 0;
+}
 static void* api_alloc(unsigned long long n) { return kmalloc((usize)n, 16); }
 static unsigned api_width() { return (unsigned)GpuWidth(); }
 static unsigned api_height() { return (unsigned)GpuHeight(); }
@@ -459,6 +505,9 @@ static const ApiEntry kApi[] = {
     { "nova_print",     reinterpret_cast<void (*)()>(api_print) },
     { "nova_print_int", reinterpret_cast<void (*)()>(api_print_int) },
     { "nova_ticks",     reinterpret_cast<void (*)()>(api_ticks) },
+    { "nova_proc_count", reinterpret_cast<void (*)()>(api_proc_count) },
+    { "nova_proc_info",  reinterpret_cast<void (*)()>(api_proc_info) },
+    { "nova_sys_info",   reinterpret_cast<void (*)()>(api_sys_info) },
     { "nova_alloc",     reinterpret_cast<void (*)()>(api_alloc) },
     { "nova_width",     reinterpret_cast<void (*)()>(api_width) },
     { "nova_height",    reinterpret_cast<void (*)()>(api_height) },
