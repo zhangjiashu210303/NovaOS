@@ -598,7 +598,7 @@ static u32 w_ExpandEnvironmentStringsW(const u16* src, u16* dst, u32 cap)
 
 static int w_GetComputerNameA(char* buf, u32* size)
 {
-    const char* n = "NOVAOS";
+    const char* n = g_computerName;
     u32 len = (u32)strlen(n);
     if (buf && size && *size > len) { strcpy(buf, n); *size = len; return 1; }
     if (size) *size = len + 1;
@@ -623,8 +623,21 @@ static int w_GetComputerNameExW(u32 fmt, u16* buf, u32* size)
     (void)fmt;
     return w_GetComputerNameW(buf, size);
 }
-static int w_SetComputerNameA(const char* n) { (void)n; return 1; }
-static int w_SetComputerNameW(const u16* n) { (void)n; return 1; }
+static int w_SetComputerNameA(const char* n)
+{
+    if (!n || !*n) return 0;
+    usize len = strlen(n);
+    if (len >= sizeof(g_computerName)) return 0;
+    strcpy(g_computerName, n);
+    return 1;
+}
+static int w_SetComputerNameW(const u16* n)
+{
+    if (!n) return 0;
+    char a[64];
+    w2a(n, a, sizeof(a));
+    return w_SetComputerNameA(a);
+}
 
 static int w_Beep(u32 freq, u32 dur)
 {

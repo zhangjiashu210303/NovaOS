@@ -24,6 +24,12 @@ static int   g_threadPriority = 0;       // Set/GetThreadPriority
 static u32   g_priorityClass = 0x20;     // Set/GetPriorityClass (NORMAL_PRIORITY_CLASS)
 static void* g_unhandledFilter = nullptr;// SetUnhandledExceptionFilter
 static void* g_invalidParamHandler = nullptr;
+static char  g_computerName[64] = "NOVAOS";// Set/GetComputerName[A/W]
+static u32   g_textColor = 0;              // Set/GetTextColor (GDI DC state)
+static u32   g_bkMode = 0;                 // SetBkMode / GetBkMode
+static u32   g_bkColor = 0xFFFFFF;         // SetBkColor / GetBkColor
+static u32   g_execState = 0;              // SetThreadExecutionState
+static u64   g_affinityMask = 1;           // SetProcessAffinityMask
 
 static void seterr(u32 e) { g_lastError = e; TebSetLastError(e); }
 

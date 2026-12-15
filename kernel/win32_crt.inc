@@ -158,6 +158,12 @@ static void w_SetThreadStackGuarantee(u32* bytes)
 // WaitOnAddress is Rust std's parking primitive.  The kernel scheduler only
 // switches cooperatively, so a mismatching value returns immediately; a match
 // yields until the value changes or the timeout budget is exhausted.
+// A global wake epoch pairs WakeByAddress with WaitOnAddress.  Wake does not
+// modify the awaited value on Windows; it only nudges waiters to re-check.  In
+// this cooperative scheduler the epoch gives waiters a concrete signal to
+// notice a wake instead of relying purely on unrelated yields.
+static volatile u64 g_wakeEpoch = 0;
+
 static int w_WaitOnAddress(volatile void* addr, void* compare, usize size,
                            u32 milliseconds)
 {
@@ -171,9 +177,19 @@ static int w_WaitOnAddress(volatile void* addr, void* compare, usize size,
 
     u64 start = TimerTicks();
     u64 budget = milliseconds == 0xFFFFFFFFu ? 0 : (milliseconds / 10 + 2);
+    u64 seenEpoch = g_wakeEpoch;
     for (;;) {
         if (budget && TimerTicks() - start >= budget) break;
         thread_yield();
+        // Either the value changed or a WakeByAddress fired: re-check and
+        // succeed once the awaited value no longer matches the compare bytes.
+        if (g_wakeEpoch != seenEpoch) {
+            seenEpoch = g_wakeEpoch;
+            same = 1;
+            for (usize i = 0; i < size; ++i)
+                if (a[i] != c[i]) { same = 0; break; }
+            if (!same) return 1;
+        }
         same = 1;
         for (usize i = 0; i < size; ++i)
             if (a[i] != c[i]) { same = 0; break; }
@@ -182,8 +198,20 @@ static int w_WaitOnAddress(volatile void* addr, void* compare, usize size,
     seterr(258);                         // WAIT_TIMEOUT
     return 0;
 }
-static int w_WakeByAddressAll(void* addr) { (void)addr; return 1; }
-static int w_WakeByAddressSingle(void* addr) { (void)addr; return 1; }
+static int w_WakeByAddressAll(void* addr)
+{
+    (void)addr;
+    ++g_wakeEpoch;                       // nudge all waiters to re-check
+    thread_yield();
+    return 1;
+}
+static int w_WakeByAddressSingle(void* addr)
+{
+    (void)addr;
+    ++g_wakeEpoch;                       // cooperative: same as All here
+    thread_yield();
+    return 1;
+}
 
 // ntdll!NtWriteFile is used by some std paths for stdout/stderr.
 struct NtIoStatusBlock {

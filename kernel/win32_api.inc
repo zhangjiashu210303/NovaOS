@@ -152,8 +152,17 @@ static u32 w_GetShortPathNameW(const u16* src, u16* dst, u32 cap)
 {
     return w_GetLongPathNameW(src, dst, cap);
 }
-static int w_AreFileApisANSI() { return 1; }
-static u32 w_SetThreadExecutionState(u32 flags) { (void)flags; return 1; }
+static int w_AreFileApisANSI()
+{
+    // ANSI APIs are active unless the OEM CP is selected (NovaOS never does).
+    return g_consoleOutputCP == 65001 ? 0 : 1;
+}
+static u32 w_SetThreadExecutionState(u32 flags)
+{
+    u32 old = g_execState;
+    if (flags) g_execState = flags;       // zero flags = query only
+    return old;                           // returns previous state
+}
 static int w_GetSystemPowerStatus(void* s)
 {
     if (s) memset(s, 0, 12);
@@ -162,18 +171,24 @@ static int w_GetSystemPowerStatus(void* s)
 static u32 w_GetActiveProcessorCount(u16 group) { (void)group; return 1; }
 static u32 w_GetCurrentProcessorNumber() { return 0; }
 static u64 w_SetThreadAffinityMask(void* th, u64 mask) { (void)th; return mask; }
-static int w_SetProcessAffinityMask(void* p, u64 mask) { (void)p; (void)mask; return 1; }
+static int w_SetProcessAffinityMask(void* p, u64 mask)
+{
+    (void)p;
+    if (!mask) return 0;                 // invalid mask: fail
+    g_affinityMask = mask;
+    return 1;
+}
 static int w_GetProcessAffinityMask(void* p, u64* a, u64* b)
 {
     (void)p;
-    if (a) *a = 1;
-    if (b) *b = 1;
-    return 0;
+    if (a) *a = g_affinityMask;
+    if (b) *b = g_affinityMask;          // system affinity == process (single group)
+    return 1;                            // TRUE on success
 }
 static int w_SetProcessWorkingSetSize(void* p, usize min, usize max)
 {
     (void)p; (void)min; (void)max;
-    return 1;
+    return 1;                            // cooperative scheduler: always succeeds
 }
 // ---------------------------------------------------------------------------
 // Toolhelp32 snapshots, backed by the real scheduler task table.  A snapshot

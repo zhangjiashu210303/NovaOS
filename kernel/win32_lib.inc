@@ -798,10 +798,31 @@ static void* w_GetStockObject(int idx) { (void)idx; return fake_obj(0x405); }
 static void* w_SelectObject(void* dc, void* obj) { (void)dc; (void)obj; return fake_obj(0x406); }
 static int w_DeleteObject(void* obj) { (void)obj; return 1; }
 static int w_DeleteDC(void* dc) { (void)dc; return 1; }
-static int w_SetBkMode(void* dc, int mode) { (void)dc; (void)mode; return 1; }
-static u32 w_SetBkColor(void* dc, u32 color) { (void)dc; (void)color; return 0xFFFFFF; }
-static u32 w_SetTextColor(void* dc, u32 color) { (void)dc; (void)color; return 0; }
-static u32 w_GetTextColor(void* dc) { (void)dc; return 0; }
+// GDI colour/mode state is pure metadata (no raster backend needed), so keep
+// a real round-trip: the Set* functions return the previous value as Win32
+// requires, and the corresponding Get* reads it back.
+static int w_SetBkMode(void* dc, int mode)
+{
+    (void)dc;
+    int old = (int)g_bkMode;
+    g_bkMode = (u32)mode;
+    return old;                          // returns previous mode
+}
+static u32 w_SetBkColor(void* dc, u32 color)
+{
+    (void)dc;
+    u32 old = g_bkColor;
+    g_bkColor = color;
+    return old;                          // returns previous background colour
+}
+static u32 w_SetTextColor(void* dc, u32 color)
+{
+    (void)dc;
+    u32 old = g_textColor;
+    g_textColor = color;
+    return old;                          // returns previous text colour
+}
+static u32 w_GetTextColor(void* dc) { (void)dc; return g_textColor; }
 static int w_TextOutA(void* dc, int x, int y, const char* s, int n)
 {
     (void)dc; (void)x; (void)y; (void)s; (void)n;
