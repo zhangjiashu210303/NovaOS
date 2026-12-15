@@ -25,6 +25,7 @@
 #include "mod.h"
 #include "boot.h"
 #include "panic.h"
+#include "subsys.h"
 
 extern "C" void cpu_halt();
 extern "C" void cpu_sti();
@@ -1161,6 +1162,11 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     // driver DLLs to load before control is handed to the interactive shell.
     if (!BootSystemFromNvp("startsystem.nvp"))
         serial_printf("BOOT: startsystem.nvp unavailable, built-in startup only\n");
+
+    // Load UI.DLL / GL.DLL / VK.DLL as independent NOVAOS-class modules.  The
+    // static Lume rendering path stays intact (pixels unchanged); the DLLs
+    // expose the same subsystem code to PE programs via the native API table.
+    SubsysInit();
 
     TaskCreate("telemetry", telemetry_task, 0);
     TaskCreate("idle-worker", idle_task, 0);

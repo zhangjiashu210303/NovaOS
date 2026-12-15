@@ -57,6 +57,13 @@ compatibility layer, and support for freestanding Rust programs.
   counters.  `NOVASYS.DLL` is a freestanding PE32+ module built by
   `tools/build-modules.sh`; the `mod` shell command lists the registry and
   faulting RIPs are attributed to their module for diagnostics.
+- **Subsystem DLLs**: UI, GL (software OpenGL) and Vulkan are each built as an
+  independent PE32+ NOVAOS-class DLL (`UI.DLL`, `GL.DLL`, `VK.DLL`) from their
+  original kernel sources — byte-identical rendering code.  The kernel loads
+  them at boot via `SubsysInit()`, injects a `NovaApi` table of real kernel
+  function addresses, and the `subsys` command lists them.  The static Lume
+  desktop path stays intact, so the UI is pixel-for-pixel unchanged; PE
+  programs resolve `gl*`/`vk*` through the DLL exports.
 - **Crash containment**: a fault inside a PE program or a NOVAOS-class DLL is
   recovered by rewriting the ISR's iretq frame to a clean shell stack and
   returning to `nova>` (the crashed frames are discarded) — `crash app` tests
@@ -124,6 +131,7 @@ Kernel module DLL and startup package (Linux cross toolchain):
 
 ```bash
 tools/build-modules.sh          # -> esp/NOVAOS/NOVASYS.DLL
+python3 tools/build-subsystem-dlls.py   # -> UI.DLL, GL.DLL, VK.DLL
 python3 tools/nvp.py pack -m manifest.json -p payload.exe -o esp/NOVAOS/startsystem.nvp
 ```
 

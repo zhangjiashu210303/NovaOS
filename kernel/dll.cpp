@@ -404,7 +404,11 @@ static void* map_dll(const char* path, const char* name)
     u32 entryRva = d32(opt + 16);
     u32 numDirs = d32(opt + 108);
     if (numDirs > 16) numDirs = 16;
-    if (!sizeOfImage || sizeOfImage > 64 * 1024 * 1024) return nullptr;
+    // GL.DLL embeds a 320 MiB GPU texture arena (static BSS), so its
+    // SizeOfImage is far larger than its 23 KiB file.  The kernel heap is
+    // 1.5 GiB; allow generous image sizes so subsystem DLLs with large
+    // scratch arenas can be mapped without changing their source.
+    if (!sizeOfImage || sizeOfImage > 384u * 1024u * 1024u) return nullptr;
 
     u32 relocRva = 0, relocSize = 0, exportRva = 0, exportSize = 0;
     u32 tlsRva = 0, tlsSize = 0;

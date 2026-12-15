@@ -35,6 +35,7 @@
 #include "browser_page.h"
 #include "mod.h"
 #include "panic.h"
+#include "subsys.h"
 #include "net.h"
 #include "media.h"
 
@@ -152,6 +153,7 @@ static void cmd_help()
          "  nvp info <f>  print a package manifest\n"
          "  nvp run <f>   launch a package\n"
          "  mod           list NOVAOS modules / driver DLLs\n"
+         "  subsys        list UI/GL/VK subsystem DLLs\n"
          "  crash app     simulate a recoverable program fault\n"
          "  crash kernel  simulate a fatal fault (blue screen)\n"
          "  cmd <file>    run a .CMD/.BAT batch script\n"
@@ -542,6 +544,12 @@ static void run_command(const char* line)
     else if (strcmp(cmd, "mod") == 0 || strcmp(cmd, "modules") == 0) {
         char buf[4096];
         NvaModList(buf, sizeof(buf));
+        emit(buf);
+        emit("\n");
+    }
+    else if (strcmp(cmd, "subsys") == 0) {
+        char buf[1024];
+        SubsysInfo(buf, sizeof(buf));
         emit(buf);
         emit("\n");
     }
