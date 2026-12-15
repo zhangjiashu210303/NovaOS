@@ -33,6 +33,15 @@ enum IconId {
     ICON_BROWSER,
     ICON_INFO,
     ICON_SHARE,
+    // Lume-style coloured dock glyphs
+    ICON_DOCK_LAUNCHPAD,
+    ICON_DOCK_FINDER,
+    ICON_DOCK_EDGE,
+    ICON_DOCK_CHROME,
+    ICON_DOCK_WECHAT,
+    ICON_DOCK_QQ,
+    ICON_DOCK_MUSIC,
+    ICON_DOCK_PHOTOS,
     ICON_COUNT,
 };
 

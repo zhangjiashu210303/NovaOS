@@ -38,6 +38,8 @@
 #include "subsys.h"
 #include "net.h"
 #include "media.h"
+#include "lume_widgets.h"
+#include "launchpad.h"
 
 static const int MAX_LINES = 64;
 static const int LINE_CHARS = 128;
@@ -164,6 +166,7 @@ static void cmd_help()
          "  files         open the file manager\n"
          "  settings      open the Settings app\n"
          "  start         toggle the Start menu\n"
+         "  launchpad     open the Launchpad app grid\n"
          "  desktop       show the desktop (minimise all)\n"
          "  virtio        list detected VirtIO devices\n"
          "  office        open Notepad Office (word processor)\n"
@@ -553,6 +556,9 @@ static void run_command(const char* line)
         emit(buf);
         emit("\n");
     }
+    else if (strcmp(cmd, "launchpad") == 0) {
+        if (!LaunchpadIsOpen()) LaunchpadToggle();
+    }
     else if (strcmp(cmd, "crash") == 0) {
         if (strcmp(arg, "app") == 0)
             PanicSelfTest(true);       // recoverable: returns to shell
@@ -891,6 +897,7 @@ void ShellInit()
     FilesInit();
     SettingsInit();
     StartMenuInit();
+    LaunchpadInit();
     g_htmlCount = HtmlParse(kBrowserHtml, g_htmlBlocks, 64);
     WmSetContentClick(content_click);
     emit("NovaOS 64  --  NASM + MSVC + QEMU\n");
@@ -1191,7 +1198,7 @@ struct TaskButton {
 // Capsule navigation: each button eases between its icon-only width and an
 // expanded width that reveals its label.  g_btnAnim[] is 0..256; only the draw
 // path advances it, so click hit-testing always sees a stable, consistent rect.
-#define TB_MAX 12
+#define TB_MAX 20
 static int  g_btnAnim[TB_MAX] = { 0 };
 static bool g_btnAnimating = false;
 static const char* k_btnLabels[TB_MAX] = {
@@ -1206,28 +1213,45 @@ struct DockGeom {
 };
 static DockGeom g_dock = { 0 };
 
-// Grouping drives the 1px separators: launcher+tray-ish actions | apps | power.
-static int dock_group(int i) { return i <= 1 ? 0 : (i <= 8 ? 1 : 2); }
+// Grouping drives the 1px separators: launcher | apps | power.
+static int dock_group(int i) { return i == 0 ? 0 : (i <= 14 ? 1 : 2); }
+
+// Decorative coloured app tiles (Lume-style dock glyphs).  These map to an
+// existing window/app so every tile stays functional; >=300 is a "shortcut".
+static const int kDockShortcutBase = 300;
 
 static int taskbar_buttons(TaskButton* buttons)
 {
     int barH = WmTaskbarHeight();
-    // Lume proportions: tiles nearly fill the pill, gaps are tight.
-    int tile = g_compact ? 38 : 50;
+    // Lume proportions: many small squircle tiles, tight gaps.
+    int tile = g_compact ? 34 : 44;
     int gap  = g_compact ? 4  : 6;
     int sep  = g_compact ? 13 : 17;
-    int padX = g_compact ? 9  : 12;
-    int padY = g_compact ? 6  : 9;
+    int padX = g_compact ? 8  : 11;
+    int padY = g_compact ? 6  : 8;
     int pillH = tile + padY * 2;
     int pillY = g_lh - barH + (barH - pillH) / 2;
 
-    // kind codes: 100 = search, 101 = power, 200 = start menu
-    static const int kinds[] = { 200, 100, WM_TERMINAL, WM_FILES, WM_MEDIA,
-                                 WM_SETTINGS, WM_BROWSER, WM_WIFI, WM_SYSTEM,
-                                 WM_3D, 101 };
-    static const char* tips[] = { "START", "SEARCH", "TERM", "FILES", "MEDIA",
-                                  "SETTINGS", "WEB", "WIFI", "SYSTEM", "3D",
-                                  "PWR" };
+    // Lume-style dock: launchpad + coloured app glyphs + a few system tiles.
+    // kind codes: 100 = search, 101 = power, 200 = launchpad/start,
+    //             300+ = coloured app shortcuts mapped to a window below.
+    static const int kinds[] = {
+        200,                                   // Launchpad
+        300 + ICON_DOCK_FINDER,                // Finder -> files
+        300 + ICON_DOCK_CHROME,                // Chrome -> browser
+        300 + ICON_DOCK_EDGE,                  // Edge   -> browser
+        300 + ICON_DOCK_WECHAT,                // WeChat -> media/app
+        300 + ICON_DOCK_QQ,                    // QQ     -> app
+        WM_TERMINAL,                           // Terminal
+        300 + ICON_DOCK_MUSIC,                 // Music  -> media
+        300 + ICON_DOCK_PHOTOS,                // Photos -> 3D/gallery
+        WM_FILES, WM_SETTINGS, WM_SYSTEM, WM_WIFI,
+        100, 101                               // search, power
+    };
+    static const char* tips[] = {
+        "LAUNCHPAD", "FINDER", "CHROME", "EDGE", "WECHAT", "QQ", "TERM",
+        "MUSIC", "PHOTOS", "FILES", "SETTINGS", "SYSTEM", "WIFI", "SEARCH", "PWR"
+    };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
 
     int inner = 0;
@@ -1272,9 +1296,8 @@ static void update_taskbar_anim(int mx, int my)
     }
 }
 
-// App artwork for a dock tile.  The generated icon set already carries the
-// app's own colour (blue folder, blue globe, white console…) which is exactly
-// the Lume look: coloured glyph on a dark glass chip.
+// App artwork for a dock tile.  Lume tiles are full-colour squircle glyphs,
+// so the coloured icon fills most of the chip (no dark inlay).
 static void task_icon(int kind, int x, int y, int size)
 {
     if (kind == 101) {                   // power: hand-drawn ring + stem
@@ -1285,18 +1308,23 @@ static void task_icon(int kind, int x, int y, int size)
         return;
     }
     int id = ICON_GRID;
-    switch (kind) {
-    case 200:         id = ICON_GRID;     break;
-    case 100:         id = ICON_SEARCH;   break;
-    case WM_TERMINAL: id = ICON_TERMINAL; break;
-    case WM_FILES:    id = ICON_FOLDER;   break;
-    case WM_SETTINGS: id = ICON_SETTINGS; break;
-    case WM_BROWSER:  id = ICON_BROWSER;  break;
-    case WM_WIFI:     id = ICON_WIFI;     break;
-    case WM_SYSTEM:   id = ICON_COMPUTER; break;
-    case WM_3D:       id = ICON_IMAGE;    break;
-    case WM_MEDIA:    id = ICON_MUSIC;    break;
-    default:          id = ICON_GRID;     break;
+    if (kind >= kDockShortcutBase) {
+        id = kind - kDockShortcutBase;    // icon id encoded in the kind
+        if (id < 0 || id >= ICON_COUNT) id = ICON_GRID;
+    } else {
+        switch (kind) {
+        case 200:         id = ICON_DOCK_LAUNCHPAD; break;
+        case 100:         id = ICON_SEARCH;   break;
+        case WM_TERMINAL: id = ICON_TERMINAL; break;
+        case WM_FILES:    id = ICON_FOLDER;   break;
+        case WM_SETTINGS: id = ICON_SETTINGS; break;
+        case WM_BROWSER:  id = ICON_BROWSER;  break;
+        case WM_WIFI:     id = ICON_WIFI;     break;
+        case WM_SYSTEM:   id = ICON_COMPUTER; break;
+        case WM_3D:       id = ICON_IMAGE;    break;
+        case WM_MEDIA:    id = ICON_DOCK_MUSIC; break;
+        default:          id = ICON_GRID;     break;
+        }
     }
     IconDraw(id, x, y, size);
 }
@@ -1348,7 +1376,7 @@ static void draw_taskbar(int mx, int my)
         GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, GpuColor(255, 255, 255),
                               hover ? 112 : 50, 1);
 
-        int isz = ts * 78 / 100;
+        int isz = ts * 96 / 100;   // coloured glyph fills the whole squircle
         task_icon(b.kind, tx + (ts - isz) / 2, ty + (ts - isz) / 2, isz);
 
         // Soft mirrored sheen under the chip (fake reflection, 4 rows).
@@ -1376,69 +1404,8 @@ static void draw_taskbar(int mx, int my)
         }
     }
 
-    // ---- tray -------------------------------------------------------------
-    // Explicit left-to-right layout: [wifi][volume][battery] | clock/date.
-    // The pill is drawn FIRST so it never paints over the glyphs or the text.
-    SystemTime now;
-    SystemClockNow(&now);
-    char clock[16], date[24];
-    format(clock, sizeof(clock), "%02u:%02u", (u32)now.hour, (u32)now.minute);
-    format(date, sizeof(date), "%04u/%02u/%02u", (u32)now.year,
-           (u32)now.month, (u32)now.day);
-
-    int icoS   = g_compact ? 16 : 20;
-    int gapIco = g_compact ? 8  : 11;
-    int padT   = g_compact ? 14 : 18;
-    int gapT   = g_compact ? 11 : 15;
-    int clockW = GpuTextWidth(clock);
-    int dateW  = GpuTextWidth(date);
-    int infoW  = clockW > dateW ? clockW : dateW;
-    int iconsW = icoS * 3 + gapIco * 2;
-
-    int trayW = padT * 2 + iconsW + gapT * 2 + 1 + infoW;
-    int trayX = g_lw - (g_compact ? 12 : 18) - trayW;
-
-    GpuBlurRect(trayX, pillY, trayW, pillH, pillR);
-    GpuFillRoundRectAlpha(trayX, pillY, trayW, pillH, pillR, t.window, 98);
-    GpuDrawRoundRectAlpha(trayX, pillY, trayW, pillH, pillR,
-                          t.hairlineBright, 78, 1);
-    GpuTopHighlight(trayX, pillY, trayW, pillR, GpuColor(255, 255, 255), 62);
-
-    int cx = trayX + padT;
-    int cy = pillY + pillH / 2;
-
-    // Wi-Fi: four rising bars filled to the live signal strength.
-    int bars = WifiSignalBars();
-    for (int b = 0; b < 4; ++b) {
-        int hh = 3 + b * 3;
-        u32 bc = b < bars ? t.text : uiAlpha(t.textMuted, 110);
-        GpuFillRect(cx + b * 3, cy + 6 - hh, 2, hh, bc);
-    }
-    cx += icoS + gapIco;
-
-    // Volume: cone + body + two sound arcs.
-    GpuFillRect(cx, cy - 2, 3, 4, t.textDim);
-    GpuFillRect(cx + 2, cy - 5, 4, 10, t.textDim);
-    GpuFillRect(cx + 11, cy - 7, 1, 4, t.textDim);
-    GpuFillRect(cx + 12, cy - 3, 1, 6, t.textDim);
-    GpuFillRect(cx + 11, cy + 3, 1, 4, t.textDim);
-    cx += icoS + gapIco;
-
-    // Battery: outline, cap and a 70% charge bar.
-    int bw = g_compact ? 18 : 22, bh = g_compact ? 9 : 11;
-    GpuDrawRect(cx, cy - bh / 2, bw, bh, t.textDim, 1);
-    GpuFillRect(cx + bw, cy - 2, 2, 4, t.textDim);
-    GpuFillRect(cx + 2, cy - bh / 2 + 2, (bw - 4) * 7 / 10, bh - 4, t.text);
-
-    // Hairline divider, then the two-line clock.
-    int sepX = trayX + padT + iconsW + gapT;
-    GpuFillRectAlpha(sepX, pillY + 12, 1, pillH - 24, GpuColor(255, 255, 255), 54);
-
-    int lineH = GpuTextHeight();
-    int textX = sepX + gapT;
-    int textY = pillY + (pillH - (lineH * 2 + 1)) / 2;
-    GpuDrawText(clock, textX, textY, t.text);
-    GpuDrawText(date, textX, textY + lineH + 1, t.textMuted);
+    // Lume has no corner system tray — status lives in the Dynamic Island at
+    // the top centre and the calendar/clock widgets on the left.
 }
 
 // ---------------------------------------------------------------------------
@@ -1524,12 +1491,18 @@ static void draw_desktop()
     if (!g_bg)
         WmDrawWallpaper(g_lw, g_lh);
 
+    // Lume widget column sits on the desktop, under windows and the dock.
+    LumeWidgetsDraw(g_mx, g_my);
     draw_taskbar(g_mx, g_my);
     WmDrawAll(g_mx, g_my, paint_content);
     // Snap preview sits above windows but below the Start menu.
     WmDrawSnapPreview();
     // Start menu is a top-level overlay above the taskbar and windows.
     StartMenuDraw(g_mx, g_my, WmTaskbarHeight());
+    // Launchpad is the topmost overlay (full-screen app grid).
+    LaunchpadDraw(g_mx, g_my, g_lw, g_lh);
+    // Dynamic Island stays above every overlay, like the real hardware notch.
+    LumeIslandDraw(g_lw);
 
     GpuResetClip();
     cursor_save(g_mx, g_my);
@@ -1538,6 +1511,11 @@ static void draw_desktop()
 
 static void handle_click(int mx, int my)
 {
+    // The Launchpad overlay, when open, consumes all clicks first.
+    if (LaunchpadIsOpen()) {
+        LaunchpadClick(mx, my, g_lw, g_lh);
+        return;
+    }
     // The Start menu, when open, consumes clicks over its panel and closes on
     // outside clicks.  It must run before taskbar hit-testing.
     if (StartMenuIsOpen()) {
@@ -1550,12 +1528,25 @@ static void handle_click(int mx, int my)
         const TaskButton& b = buttons[i];
         if (mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h) {
             if (b.kind == 200) {
-                StartMenuToggle();
+                LaunchpadToggle();   // Launchpad app grid
             } else if (b.kind == 100) {
                 // Search button opens Start with the search box focused.
                 StartMenuToggle();
             } else if (b.kind == 101) {
                 PowerShutdown();
+            } else if (b.kind >= kDockShortcutBase) {
+                // Coloured app shortcuts -> map to their real window/app.
+                int icon = b.kind - kDockShortcutBase;
+                if (icon == ICON_DOCK_FINDER || icon == ICON_DOCK_PHOTOS)
+                    ShellLaunchApp(BootFsFileSize("FILEMGR.EXE") ? "FILEMGR.EXE" : "FILEMGR.NVP", "");
+                else if (icon == ICON_DOCK_CHROME || icon == ICON_DOCK_EDGE)
+                    WmOpen(WM_BROWSER);
+                else if (icon == ICON_DOCK_MUSIC)
+                    WmOpen(WM_MEDIA);
+                else if (icon == ICON_DOCK_WECHAT || icon == ICON_DOCK_QQ)
+                    StartMenuToggle();
+                else
+                    WmOpen(WM_TERMINAL);
             } else if (b.kind == WM_FILES) {
                 // 任务栏文件夹图标启动新的 egui 文件管理器。
                 ShellLaunchApp(BootFsFileSize("FILEMGR.EXE") ? "FILEMGR.EXE" : "FILEMGR.NVP", "");
@@ -1585,8 +1576,13 @@ void ShellRun()
             bool filesFront = front >= 0 && WmAt(front)->kind == WM_FILES;
             bool mediaFront = front >= 0 && WmAt(front)->kind == WM_MEDIA;
             bool appFront = front >= 0 && WmAt(front)->kind == WM_APP;
+            // Launchpad consumes all keyboard input while open.
+            if (LaunchpadIsOpen()) {
+                LaunchpadKey(c);
+                g_lastDraw = 0;
+            }
             // Start menu consumes all keyboard input while open.
-            if (StartMenuIsOpen()) {
+            else if (StartMenuIsOpen()) {
                 StartMenuKey(c);
                 g_lastDraw = 0;
             }

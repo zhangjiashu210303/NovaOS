@@ -21,6 +21,8 @@ CANDIDATES = [
     r"C:\Windows\Fonts\simkai.ttf",   # 楷体
     r"C:\Windows\Fonts\STKAITI.TTF",  # 华文楷体
     r"C:\Windows\Fonts\msyh.ttc",     # 微软雅黑 (fallback)
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",  # Linux
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 ]
 
 SIZE = 16

@@ -158,5 +158,67 @@
     <circle cx="18" cy="18" r="3" fill="none" stroke="#DCE7F2" stroke-width="1.8"/>
     <path d="M9 11 L15 7 M9 13 L15 17" stroke="#8FD8FF" stroke-width="1.8"/>
   </symbol>
+
+  <!-- Lume-style coloured dock glyphs (original artwork, not copied assets). -->
+  <symbol id="dock_launchpad" viewBox="0 0 24 24">
+    <rect x="2" y="2" width="20" height="20" rx="5" fill="#263646"/>
+    <rect x="4.5" y="4.5" width="4" height="4" rx="1.2" fill="#FF6B6B"/>
+    <rect x="10" y="4.5" width="4" height="4" rx="1.2" fill="#FFD36B"/>
+    <rect x="15.5" y="4.5" width="4" height="4" rx="1.2" fill="#5FE08A"/>
+    <rect x="4.5" y="10" width="4" height="4" rx="1.2" fill="#8FD8FF"/>
+    <rect x="10" y="10" width="4" height="4" rx="1.2" fill="#C69BF0"/>
+    <rect x="15.5" y="10" width="4" height="4" rx="1.2" fill="#F5B98F"/>
+    <rect x="4.5" y="15.5" width="4" height="4" rx="1.2" fill="#7FD1C1"/>
+    <rect x="10" y="15.5" width="4" height="4" rx="1.2" fill="#B9C8D6"/>
+    <rect x="15.5" y="15.5" width="4" height="4" rx="1.2" fill="#FFFFFF"/>
+  </symbol>
+  <symbol id="dock_finder" viewBox="0 0 24 24">
+    <rect x="2" y="2" width="20" height="20" rx="5" fill="#2A9BE0"/>
+    <path d="M12 2 L12 22" stroke="#EAF6FF" stroke-width="1"/>
+    <path d="M2 12 L22 12" stroke="#123A52" stroke-width="0.8"/>
+    <circle cx="7.4" cy="9" r="1.4" fill="#12212E"/>
+    <circle cx="16.6" cy="9" r="1.4" fill="#12212E"/>
+    <path d="M7 15 Q12 19 17 15" stroke="#12212E" stroke-width="1.5" fill="none"/>
+  </symbol>
+  <symbol id="dock_edge" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10" fill="#0F7FD4"/>
+    <circle cx="12" cy="12" r="7.4" fill="#17B9B0"/>
+    <circle cx="12" cy="12" r="4.6" fill="#0E86C6"/>
+    <path d="M12 7.4 A4.6 4.6 0 0 1 12 16.6" stroke="#8FE8D8" stroke-width="1.6" fill="none"/>
+  </symbol>
+  <symbol id="dock_chrome" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10" fill="#F5F7FA"/>
+    <circle cx="12" cy="12" r="8.2" fill="none" stroke="#E4483B" stroke-width="2"/>
+    <path d="M12 4 L18.2 15 L12 12 Z" fill="#F2C14E"/>
+    <path d="M12 4 L5.8 15 L12 12 Z" fill="#4CAF7D"/>
+    <circle cx="12" cy="12" r="3.6" fill="#3B8FD6"/>
+  </symbol>
+  <symbol id="dock_wechat" viewBox="0 0 24 24">
+    <rect x="2" y="2" width="20" height="20" rx="5" fill="#3CB84A"/>
+    <ellipse cx="9.6" cy="10.6" rx="5.4" ry="4.4" fill="#FFFFFF"/>
+    <ellipse cx="15.8" cy="15" rx="4.6" ry="3.8" fill="#E4F3E6"/>
+    <circle cx="7.8" cy="9.8" r="0.9" fill="#3CB84A"/>
+    <circle cx="11.4" cy="9.8" r="0.9" fill="#3CB84A"/>
+    <circle cx="14.2" cy="14.4" r="0.8" fill="#3CB84A"/>
+    <circle cx="17.4" cy="14.4" r="0.8" fill="#3CB84A"/>
+  </symbol>
+  <symbol id="dock_qq" viewBox="0 0 24 24">
+    <rect x="2" y="2" width="20" height="20" rx="5" fill="#3D9BE9"/>
+    <ellipse cx="12" cy="13" rx="5.4" ry="6.8" fill="#FFFFFF"/>
+    <path d="M8.5 6.5 Q12 3 15.5 6.5" stroke="#FFFFFF" stroke-width="1.6" fill="none"/>
+    <circle cx="10" cy="12" r="0.9" fill="#2A3A4A"/>
+    <circle cx="14" cy="12" r="0.9" fill="#2A3A4A"/>
+    <path d="M10.8 15 L13.2 15 L12 17.2 Z" fill="#F2C14E"/>
+  </symbol>
+  <symbol id="dock_music" viewBox="0 0 24 24">
+    <rect x="2" y="2" width="20" height="20" rx="5" fill="#EF3F5B"/>
+    <path d="M10 6 L10 15 M10 6 L17 4 L17 13" stroke="#FFFFFF" stroke-width="1.9" fill="none"/>
+    <circle cx="8.2" cy="16" r="2.1" fill="#FFFFFF"/>
+    <circle cx="15.2" cy="14" r="2.1" fill="#FFFFFF"/>
+  </symbol>
+  <symbol id="dock_photos" viewBox="0 0 24 24">
+    <rect x="2" y="2" width="20" height="20" rx="5" fill="#FFFFFF"/>
+    <path d="M12 4.5 L14.6 9.8 L20.5 10.6 L16.3 14.6 L17.4 20.4 L12 17.5 L6.6 20.4 L7.7 14.6 L3.5 10.6 L9.4 9.8 Z" fill="#F2C14E"/>
+  </symbol>
 </defs>
 </svg>

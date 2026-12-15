@@ -64,6 +64,17 @@ compatibility layer, and support for freestanding Rust programs.
   function addresses, and the `subsys` command lists them.  The static Lume
   desktop path stays intact, so the UI is pixel-for-pixel unchanged; PE
   programs resolve `gl*`/`vk*` through the DLL exports.
+- **Lume desktop**: the shell reproduces the Lume Desktop showcase layout — a
+  left column of liquid-glass widgets (month calendar, weather + hourly strip,
+  live CPU/memory/GPU rings, almanac, to-do and a large violet clock), a
+  top-centre Dynamic Island (clock / media / Wi-Fi / battery), a bottom centred
+  pill Dock of coloured squircle app glyphs, and the blue misty-forest
+  wallpaper.  The widget column and island are fed by real kernel data
+  (`SystemClockNow`, `HeapUsed`, `TaskCount`, `TimerTicks`).  `launchpad` (or the
+  Dock's first tile) opens a full-screen frosted app grid built from the boot
+  set — click a tile to launch it, Esc to close.  All icons are original SVG
+  artwork generated at build time (`tools/genicons.py`); Lume's own name,
+  logos and icon assets are not reused.
 - **Crash containment**: a fault inside a PE program or a NOVAOS-class DLL is
   recovered by rewriting the ISR's iretq frame to a clean shell stack and
   returning to `nova>` (the crashed frames are discarded) — `crash app` tests
