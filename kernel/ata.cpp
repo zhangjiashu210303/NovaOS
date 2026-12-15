@@ -101,4 +101,46 @@ bool AtaReadSectors(u64 lba, u32 count, void* buffer)
     return ok;
 }
 
+bool AtaWriteSectors(u64 lba, u32 count, const void* buffer)
+{
+    if (!count || count > 128)
+        return false;
+    const u16* src = (const u16*)buffer;
+    u64 flags = irq_save();
+
+    outb(ATA_BASE + 6, (u8)(ATA_SELECT | ((lba >> 24) & 0x0F)));
+    delay400ns();
+    if (!wait_not_busy(ATA_BASE)) {
+        serial_printf("ATA: busy timeout before write, status=%02X\n", inb(ATA_BASE + 7));
+        irq_restore(flags);
+        return false;
+    }
+    outb(ATA_BASE + 2, (u8)count);
+    outb(ATA_BASE + 3, (u8)(lba & 0xFF));
+    outb(ATA_BASE + 4, (u8)((lba >> 8) & 0xFF));
+    outb(ATA_BASE + 5, (u8)((lba >> 16) & 0xFF));
+    outb(ATA_BASE + 7, 0x30);            // WRITE SECTORS (LBA28)
+
+    bool ok = true;
+    for (u32 sector = 0; sector < count; ++sector) {
+        if (!wait_drq(ATA_BASE)) {
+            serial_printf("ATA: write lba=%u failed status=%02X err=%02X\n",
+                          (u32)lba, inb(ATA_BASE + 7), inb(ATA_BASE + 1));
+            ok = false;
+            break;
+        }
+        for (int w = 0; w < 256; ++w)
+            outw(ATA_BASE, src[sector * 256 + w]);
+        io_wait();
+        // Wait for the device to commit this sector before offering the next.
+        if (!wait_not_busy(ATA_BASE)) {
+            serial_printf("ATA: write commit timeout lba=%u\n", (u32)lba);
+            ok = false;
+            break;
+        }
+    }
+    irq_restore(flags);
+    return ok;
+}
+
 const char* AtaDriveModel() { return g_model; }

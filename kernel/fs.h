@@ -9,3 +9,8 @@ usize FsFileSize(const char* name);
 usize FsReadFile(const char* name, void* out, usize cap);
 void FsList(char* out, usize cap);
 const char* FsSource();
+
+// Writable front end: routes N:\ paths to RAM, disk volumes to FAT32/exFAT.
+bool FsWriteFile(const char* name, const void* data, usize size, bool append);
+bool FsCreateFile(const char* name);
+bool FsDeleteFile(const char* name);

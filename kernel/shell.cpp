@@ -127,6 +127,10 @@ static void cmd_help()
          "  help          this list\n"
          "  ls            list files (NTFS or boot ESP)\n"
          "  cat <file>    print a file\n"
+         "  write <file> <text>   write/overwrite a file (FAT32/exFAT/RAM)\n"
+         "  append <file> <text>  append text to a file\n"
+         "  touch <file>  create an empty file\n"
+         "  del <file>    delete a file\n"
          "  ntfsinfo      file system information\n"
          "  sysinfo       CPU / memory / GPU / audio\n"
          "  drivers       PCI devices and registered drivers\n"
@@ -474,6 +478,34 @@ static void run_command(const char* line)
         g_lineCount = 0;
     else if (strcmp(cmd, "echo") == 0)
         emit(arg);
+    else if (strcmp(cmd, "write") == 0 || strcmp(cmd, "append") == 0) {
+        // usage: write NAME text...   (first token = file name, rest = content)
+        char name[64] = { 0 };
+        int k = 0;
+        while (arg[k] && arg[k] != ' ' && k < 63) { name[k] = arg[k]; ++k; }
+        while (arg[k] == ' ') ++k;
+        const char* text = arg + k;
+        bool app = strcmp(cmd, "append") == 0;
+        // append a trailing newline so repeated writes remain readable
+        char buf[1024];
+        int n = 0;
+        while (text[n] && n < (int)sizeof(buf) - 2) { buf[n] = text[n]; ++n; }
+        buf[n++] = '\n'; buf[n] = 0;
+        if (name[0] && FsWriteFile(name, buf, (usize)n, app))
+            ShellPrint("%s: wrote %d bytes to '%s'\n", cmd, n, name);
+        else
+            ShellPrint("%s: failed for '%s' (need writable FAT32/exFAT/RAM drive)\n", cmd, name);
+    } else if (strcmp(cmd, "del") == 0 || strcmp(cmd, "erase") == 0) {
+        if (arg[0] && FsDeleteFile(arg))
+            ShellPrint("del: removed '%s'\n", arg);
+        else
+            ShellPrint("del: failed for '%s'\n", arg);
+    } else if (strcmp(cmd, "touch") == 0) {
+        if (arg[0] && FsCreateFile(arg))
+            ShellPrint("touch: created '%s'\n", arg);
+        else
+            ShellPrint("touch: failed for '%s'\n", arg);
+    }
     else if (strcmp(cmd, "time") == 0)
         ShellPrint("uptime: %llu ticks (%u.%u s)\n",
                    (unsigned long long)TimerTicks(), (u32)(TimerTicks() / 100), (u32)(TimerTicks() % 100));

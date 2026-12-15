@@ -39,6 +39,12 @@ static inline u32 rd32(const u8* p)
 {
     return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
+static inline void wr16(u8* p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static inline void wr32(u8* p, u32 v)
+{
+    p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24);
+}
+static inline void struct_pack32(u8* p, u32 v) { wr32(p, v); }
 
 static bool read_sectors(u64 lba, u32 count, void* out)
 {
@@ -47,6 +53,17 @@ static bool read_sectors(u64 lba, u32 count, void* out)
     while (count) {
         u32 n = count > 128 ? 128 : count;
         if (!AtaReadSectors(lba, (u16)n, p)) return false;
+        lba += n; p += (usize)n * g_vol.bps; count -= n;
+    }
+    return true;
+}
+
+static bool write_sectors(u64 lba, u32 count, const void* in)
+{
+    const u8* p = (const u8*)in;
+    while (count) {
+        u32 n = count > 128 ? 128 : count;
+        if (!AtaWriteSectors(lba, (u16)n, p)) return false;
         lba += n; p += (usize)n * g_vol.bps; count -= n;
     }
     return true;
@@ -75,6 +92,56 @@ static u32 fat_entry(u32 cluster)
     if (g_vol.bps > sizeof(buf)) return 0x0FFFFFFF;
     if (!read_sectors(sector, 1, buf)) return 0x0FFFFFFF;
     return rd32(buf + inSector) & 0x0FFFFFFF;
+}
+
+// Write one FAT entry into every FAT copy.
+static bool set_fat_entry(u32 cluster, u32 value)
+{
+    if (cluster < 2 || cluster >= g_vol.clusters + 2) return false;
+    u64 off = (u64)cluster * 4;
+    u64 sectorOff = off / g_vol.bps;
+    u32 inSector = (u32)(off % g_vol.bps);
+    u8 buf[512];
+    if (g_vol.bps > sizeof(buf)) return false;
+    value &= 0x0FFFFFFF;
+    for (u32 f = 0; f < g_vol.numFats; ++f) {
+        u64 sector = g_vol.fatLba + (u64)f * g_vol.fatSectors + sectorOff;
+        if (!read_sectors(sector, 1, buf)) return false;
+        struct_pack32(buf + inSector, value);
+        if (!write_sectors(sector, 1, buf)) return false;
+    }
+    return true;
+}
+
+// Find a free cluster and mark it end-of-chain.  Returns 0 on failure.
+static u32 alloc_cluster()
+{
+    // 2..clusters+1 are data clusters.  Scan FAT for first 0 (free).
+    // Start from 2 each time for determinism; images here are small.
+    for (u32 c = 2; c < g_vol.clusters + 2; ++c) {
+        if (fat_entry(c) == 0) {
+            if (set_fat_entry(c, 0x0FFFFFFF)) return c;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static void free_chain(u32 cluster)
+{
+    u32 guard = 0;
+    while (cluster >= 2 && cluster < 0x0FFFFFF8 && guard++ < 65536) {
+        u32 next = fat_entry(cluster);
+        set_fat_entry(cluster, 0);
+        cluster = next;
+    }
+}
+
+static bool write_cluster(u32 cluster, const u8* data)
+{
+    u64 lba = cluster_lba(cluster);
+    if (!lba) return false;
+    return write_sectors(lba, g_vol.spc, data);
 }
 
 static bool probe(u64 lba)
@@ -259,6 +326,137 @@ int Fat32Snapshot(char (*names)[64], u64* sizes, int max)
     return written;
 }
 
+// Locate a short-name directory entry's physical slot in the root chain.
+// Also reports the first free/deleted slot for creation.  Returns true when
+// the named entry was found (outCluster/outOffset valid).
+struct Slot { u32 cluster; u32 offset; };
+static bool dir_locate(const char* name, Slot* found, Slot* freeSlot)
+{
+    if (found) { found->cluster = 0; found->offset = 0; }
+    if (freeSlot) { freeSlot->cluster = 0; freeSlot->offset = 0; }
+    usize clusterSize = (usize)g_vol.bps * g_vol.spc;
+    u8* dir = (u8*)kmalloc(clusterSize, 16);
+    if (!dir) return false;
+    bool ok = false;
+    u32 cluster = g_vol.rootCluster;
+    u32 guard = 0;
+    while (cluster >= 2 && cluster < 0x0FFFFFF8 && guard++ < 65536) {
+        if (!read_cluster(cluster, dir)) break;
+        for (u32 off = 0; off + 32 <= clusterSize; off += 32) {
+            u8* e = dir + off;
+            u8 first = e[0];
+            if (first == 0x00) {
+                if (freeSlot && !freeSlot->cluster) {
+                    freeSlot->cluster = cluster; freeSlot->offset = off;
+                }
+                break;                 // end of directory
+            }
+            if (first == 0xE5) {
+                if (freeSlot && !freeSlot->cluster) {
+                    freeSlot->cluster = cluster; freeSlot->offset = off;
+                }
+                continue;
+            }
+            u8 attr = e[0x0B];
+            if (attr == 0x0F || (attr & 0x08)) continue;   // LFN / volume label
+            char nm[64];
+            short_name_to_ascii(e, nm, sizeof(nm));
+            if (ft_ci_cmp(nm, name) == 0) {
+                if (found) { found->cluster = cluster; found->offset = off; }
+                ok = true;
+                break;
+            }
+        }
+        if (ok) break;
+        if (freeSlot && freeSlot->cluster) {
+            // keep scanning for a possible name match before falling back
+        }
+        cluster = fat_entry(cluster);
+    }
+    kfree(dir);
+    return ok;
+}
+
+// Read one 32-byte directory slot, patch, and write its cluster back.
+static bool dir_patch(const Slot& s, u32 firstCluster, u32 size)
+{
+    usize clusterSize = (usize)g_vol.bps * g_vol.spc;
+    u8* dir = (u8*)kmalloc(clusterSize, 16);
+    if (!dir) return false;
+    if (!read_cluster(s.cluster, dir)) { kfree(dir); return false; }
+    u8* e = dir + s.offset;
+    // FAT32 dir entry: 0x14 = high 16 bits, 0x1A = low 16 bits of cluster.
+    wr16(e + 0x14, (u16)(firstCluster >> 16));
+    wr16(e + 0x1A, (u16)(firstCluster & 0xFFFF));
+    wr32(e + 0x1C, size);
+    bool ok = write_cluster(s.cluster, dir);
+    kfree(dir);
+    return ok;
+}
+
+static bool write_to_chain(u32 firstCluster, u64 fileSize, const u8* data,
+                           usize size, bool append, u32* outFirst, u64* outSize)
+{
+    usize clusterSize = (usize)g_vol.bps * g_vol.spc;
+    u64 start = append ? fileSize : 0;
+    u64 end = start + size;
+    u32 cluster = firstCluster;
+    u32 prev = 0;
+
+    // Walk to the cluster containing 'start', extending the chain as needed.
+    u64 covered = 0;
+    u32 guard = 0;
+    while (cluster >= 2 && cluster < 0x0FFFFFF8 && covered + clusterSize <= start) {
+        prev = cluster;
+        cluster = fat_entry(cluster);
+        covered += clusterSize;
+        if (guard++ > 65536) return false;
+    }
+    // If starting beyond current chain end, allocate missing clusters.
+    if (start > fileSize && (cluster < 2 || cluster >= 0x0FFFFFF8)) {
+        u32 need = (u32)((start - fileSize + clusterSize - 1) / clusterSize);
+        for (u32 i = 0; i < need; ++i) {
+            u32 nc = alloc_cluster();
+            if (!nc) return false;
+            if (prev >= 2) set_fat_entry(prev, nc);
+            else firstCluster = nc;
+            prev = nc; cluster = nc;
+        }
+        covered = start - (start % clusterSize);
+    }
+
+    u8* buf = (u8*)kmalloc(clusterSize, 16);
+    if (!buf) return false;
+    u64 pos = start;
+    usize done = 0;
+    while (done < size) {
+        if (cluster < 2 || cluster >= 0x0FFFFFF8) {
+            u32 nc = alloc_cluster();
+            if (!nc) { kfree(buf); return false; }
+            if (prev >= 2) set_fat_entry(prev, nc);
+            else firstCluster = nc;
+            cluster = nc;
+        }
+        // Zero the cluster so partial writes leave clean padding.
+        memset(buf, 0, clusterSize);
+        u64 inCluster = pos - covered;
+        if (inCluster > clusterSize) inCluster = clusterSize;
+        usize take = clusterSize - (usize)inCluster;
+        if (take > size - done) take = size - done;
+        memcpy(buf + (usize)inCluster, data + done, take);
+        if (!write_cluster(cluster, buf)) { kfree(buf); return false; }
+        done += take; pos += take;
+        prev = cluster;
+        u32 next = fat_entry(cluster);
+        if (next >= 2 && next < 0x0FFFFFF8) { cluster = next; covered += clusterSize; }
+        else { cluster = 0; covered += clusterSize; }
+    }
+    kfree(buf);
+    *outFirst = firstCluster;
+    *outSize = end;
+    return true;
+}
+
 static u32 find_cluster(const char* name, u64* outSize)
 {
     DirEntry* entries = new DirEntry[256];
@@ -307,4 +505,101 @@ usize Fat32ReadFile(const char* name, void* out, usize cap)
     }
     kfree(buf);
     return (usize)done;
+}
+
+// Build an 8.3 short name from a user name (best effort ASCII).
+static void make_short_name(const char* name, u8 out[11])
+{
+    memset(out, ' ', 11);
+    const char* dot = nullptr;
+    for (const char* p = name; *p; ++p) if (*p == '.') { dot = p; break; }
+    usize baseLen = dot ? (usize)(dot - name) : strlen(name);
+    usize extLen = dot ? strlen(dot + 1) : 0;
+    if (baseLen > 8) baseLen = 8;
+    if (extLen > 3) extLen = 3;
+    for (usize i = 0; i < 8; ++i) {
+        char c = i < baseLen ? name[i] : ' ';
+        if (c >= 'a' && c <= 'z') c -= 32;
+        out[i] = (c >= 0x20 && c < 0x7F) ? (u8)c : (u8)'?';
+    }
+    for (usize i = 0; i < 3; ++i) {
+        char c = i < extLen ? dot[1 + i] : ' ';
+        if (c >= 'a' && c <= 'z') c -= 32;
+        out[8 + i] = (c >= 0x20 && c < 0x7F) ? (u8)c : (u8)'?';
+    }
+}
+
+bool Fat32Create(const char* name)
+{
+    if (!g_ready || !name || !*name) return false;
+    Slot found, freeSlot;
+    if (dir_locate(name, &found, &freeSlot)) return false;   // exists
+    if (!freeSlot.cluster) return false;                    // directory full
+    usize clusterSize = (usize)g_vol.bps * g_vol.spc;
+    u8* dir = (u8*)kmalloc(clusterSize, 16);
+    if (!dir) return false;
+    if (!read_cluster(freeSlot.cluster, dir)) { kfree(dir); return false; }
+    u8* e = dir + freeSlot.offset;
+    memset(e, 0, 32);
+    make_short_name(name, e);
+    e[0x0B] = 0x20;                                         // archive
+    wr16(e + 0x14, 0); wr16(e + 0x1A, 0); wr32(e + 0x1C, 0); // empty
+    bool ok = write_cluster(freeSlot.cluster, dir);
+    kfree(dir);
+    serial_printf("FAT32: created '%s' at cluster=%u off=%u ok=%u\n",
+                  name, freeSlot.cluster, freeSlot.offset, (u32)ok);
+    return ok;
+}
+
+bool Fat32WriteFile(const char* name, const void* data, usize size, bool append)
+{
+    if (!g_ready || !name || !data) return false;
+    Slot found;
+    if (!dir_locate(name, &found, nullptr)) return false;    // must exist
+    usize clusterSize = (usize)g_vol.bps * g_vol.spc;
+    u8* dir = (u8*)kmalloc(clusterSize, 16);
+    if (!dir) return false;
+    if (!read_cluster(found.cluster, dir)) { kfree(dir); return false; }
+    u8* e = dir + found.offset;
+    u32 first = (u32)rd16(e + 0x1A) | ((u32)rd16(e + 0x14) << 16);
+    u32 curSize = rd32(e + 0x1C);
+    kfree(dir);
+
+    u32 newFirst;
+    u64 newSize;
+    // Fresh overwrite: drop old chain and start from a new cluster.
+    if (!append && size) {
+        if (first >= 2) free_chain(first);
+        first = 0; curSize = 0;
+    }
+    if (size == 0 && !append) {
+        if (first >= 2) free_chain(first);
+        return dir_patch(found, 0, 0);
+    }
+    if (!write_to_chain(first, curSize, (const u8*)data, size, append,
+                        &newFirst, &newSize))
+        return false;
+    bool ok = dir_patch(found, newFirst, (u32)newSize);
+    serial_printf("FAT32: wrote '%s' size=%u append=%u ok=%u\n",
+                  name, (u32)size, (u32)append, (u32)ok);
+    return ok;
+}
+
+bool Fat32Delete(const char* name)
+{
+    if (!g_ready || !name) return false;
+    Slot found;
+    if (!dir_locate(name, &found, nullptr)) return false;
+    usize clusterSize = (usize)g_vol.bps * g_vol.spc;
+    u8* dir = (u8*)kmalloc(clusterSize, 16);
+    if (!dir) return false;
+    if (!read_cluster(found.cluster, dir)) { kfree(dir); return false; }
+    u8* e = dir + found.offset;
+    u32 first = (u32)rd16(e + 0x1A) | ((u32)rd16(e + 0x14) << 16);
+    e[0] = 0xE5;                                            // deleted marker
+    bool ok = write_cluster(found.cluster, dir);
+    kfree(dir);
+    if (ok && first >= 2) free_chain(first);
+    serial_printf("FAT32: deleted '%s' ok=%u\n", name, (u32)ok);
+    return ok;
 }

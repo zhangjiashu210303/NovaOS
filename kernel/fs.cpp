@@ -193,3 +193,53 @@ void FsList(char* out, usize cap)
     delete[] sizes;
     delete[] names;
 }
+
+// ---------------------------------------------------------------------------
+// Writable front end
+//   N:\...  -> RAM drive
+//   other   -> FAT32 volume first, then exFAT volume
+// ---------------------------------------------------------------------------
+bool FsWriteFile(const char* name, const void* data, usize size, bool append)
+{
+    if (!name || !data) return false;
+    const char* base = fs_basename(name);
+    if (fs_is_ram_path(name))
+        return RamFsWrite(base, data, (u32)size, append);
+    // Prefer a volume that already contains the file (avoid creating a
+    // duplicate on the wrong partition).  Otherwise create on FAT32 first.
+    if (Fat32Ready() && Fat32FileSize(base) > 0)
+        return Fat32WriteFile(base, data, size, append);
+    if (ExfatReady() && ExfatFileSize(base) > 0)
+        return ExfatWriteFile(base, data, size, append);
+    if (Fat32Ready()) {
+        Fat32Create(base);
+        if (Fat32WriteFile(base, data, size, append)) return true;
+    }
+    if (ExfatReady()) {
+        ExfatCreate(base);
+        if (ExfatWriteFile(base, data, size, append)) return true;
+    }
+    return false;
+}
+
+bool FsCreateFile(const char* name)
+{
+    if (!name || !*name) return false;
+    const char* base = fs_basename(name);
+    if (fs_is_ram_path(name))
+        return RamFsCreate(base, false) || RamFsExists(base);
+    if (Fat32Ready() && Fat32Create(base)) return true;
+    if (ExfatReady() && ExfatCreate(base)) return true;
+    return false;
+}
+
+bool FsDeleteFile(const char* name)
+{
+    if (!name || !*name) return false;
+    const char* base = fs_basename(name);
+    if (fs_is_ram_path(name))
+        return RamFsDelete(base);
+    if (Fat32Ready() && Fat32Delete(base)) return true;
+    if (ExfatReady() && ExfatDelete(base)) return true;
+    return false;
+}
