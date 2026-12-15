@@ -179,10 +179,15 @@ static void* w_HeapReAlloc(void* heap, u32 flags, void* p, usize size)
 }
 static int w_HeapValidate(void* heap, u32 flags, const void* p)
 {
-    (void)heap; (void)flags; (void)p;
-    return 1;
+    (void)heap; (void)flags;
+    if (!p) return 1;                    // validate whole heap: non-empty
+    return mem_hdr((void*)p) ? 1 : 0;    // real block header magic check
 }
-static usize w_HeapCompact(void* heap, u32 flags) { (void)heap; (void)flags; return 0; }
+static usize w_HeapCompact(void* heap, u32 flags)
+{
+    (void)heap; (void)flags;
+    return (usize)HeapUsed();            // smallest committed heap size
+}
 static int w_HeapSetInformation(void* heap, int cls, void* info, usize len)
 {
     (void)heap; (void)cls; (void)info; (void)len;
@@ -249,7 +254,11 @@ static void* w_GlobalReAlloc(void* p, usize size, u32 flags)
     if (q && (flags & 0x40)) memset(q, 0, size);
     return q;
 }
-static u32 w_GlobalFlags(void* p) { (void)p; return 0; }
+static u32 w_GlobalFlags(void* p)
+{
+    MemHdr* h = mem_hdr(p);
+    return h ? 0x0002 : 0xFFFFFFFF;      // GMEM_MOVEABLE when valid, else invalid
+}
 
 static void* w_LocalAlloc(u32 flags, usize size)
 {

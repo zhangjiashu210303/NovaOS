@@ -8,19 +8,38 @@ static u32 w_GetSystemDefaultLCID() { return 0x0409; }
 static u32 w_GetUserDefaultUILanguage() { return 0x0409; }
 static u32 w_GetSystemDefaultLangID() { return 0x0409; }
 static u32 w_GetUserDefaultLangID() { return 0x0409; }
-static u32 w_GetThreadLocale() { return 0x0409; }
-static int w_SetThreadLocale(u32 l) { (void)l; return 1; }
-static u16 w_GetThreadUILanguage() { return 0x0409; }
-static u16 w_SetThreadUILanguage(u16 l) { (void)l; return 0x0409; }
-static int w_IsValidCodePage(u32 cp) { (void)cp; return 1; }
+static u32 w_GetThreadLocale() { return g_threadLocale; }
+static int w_SetThreadLocale(u32 l) { g_threadLocale = l ? l : 0x0409; return 1; }
+static u16 w_GetThreadUILanguage() { return (u16)g_threadUILang; }
+static u16 w_SetThreadUILanguage(u16 l)
+{
+    u16 old = (u16)g_threadUILang;
+    g_threadUILang = l ? l : 0x0409;
+    return old;                          // returns previous language
+}
+// Code pages NovaOS actually recognises: ANSI/OEM/UTF-8 + the CJK/CP125x set.
+static int w_IsValidCodePage(u32 cp)
+{
+    switch (cp) {
+    case 0: case 37: case 437: case 850: case 932: case 936: case 949:
+    case 950: case 1200: case 1250: case 1251: case 1252: case 1253:
+    case 1254: case 1255: case 1256: case 1257: case 1258: case 65001:
+        return 1;
+    default:
+        return 0;
+    }
+}
 
 static int w_GetCPInfo(u32 cp, u8* info)
 {
-    (void)cp;
     if (!info) return 0;
     memset(info, 0, 20);
-    *(u32*)info = 1;
-    info[4] = '?';
+    // CPINFO: MaxCharSize (u32) + MaxDefaultChar[2] + LeadByte[12].
+    // DBCS code pages use 2-byte lead bytes; UTF-8 / SBCS use 1.
+    u32 maxChar = (cp == 932 || cp == 936 || cp == 949 || cp == 950) ? 2u : 1u;
+    *(u32*)info = maxChar;
+    info[4] = '?';                       // MaxDefaultChar[0]
+    info[5] = '?';
     return 1;
 }
 static int w_GetCPInfoExA(u32 cp, u32 flags, void* info)

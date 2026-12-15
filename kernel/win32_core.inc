@@ -10,6 +10,21 @@ static char  g_exeName[64] = "PROGRAM.EXE";
 static u32   g_lastError = 0;
 static Task* g_mainTask = nullptr;
 
+// Mutable Win32 state shared across the inc chunks.  Setters previously
+// discarded their argument and getters returned constants; these globals make
+// the set/get pairs a real, observable round-trip for guest programs.
+static u32   g_consoleOutputCP = 437;    // SetConsoleOutputCP / GetConsoleOutputCP
+static u32   g_consoleCP = 437;          // SetConsoleCP / GetConsoleCP
+static char  g_cwd[260] = "C:\\";        // Set/GetCurrentDirectory[A/W]
+static u32   g_threadLocale = 0x0409;    // Set/GetThreadLocale
+static u32   g_threadUILang = 0x0409;    // Set/GetThreadUILanguage
+static u32   g_errorMode = 0;            // SetErrorMode / GetErrorMode
+static u32   g_threadErrorMode = 0;      // Set/GetThreadErrorMode
+static int   g_threadPriority = 0;       // Set/GetThreadPriority
+static u32   g_priorityClass = 0x20;     // Set/GetPriorityClass (NORMAL_PRIORITY_CLASS)
+static void* g_unhandledFilter = nullptr;// SetUnhandledExceptionFilter
+static void* g_invalidParamHandler = nullptr;
+
 static void seterr(u32 e) { g_lastError = e; TebSetLastError(e); }
 
 // Defined in win32_fs.inc (filesystem tracing).
@@ -316,9 +331,13 @@ static int w_GetConsoleMode(void* h, u32* mode)
 }
 
 static int w_SetConsoleMode(void* h, u32 mode) { (void)h; (void)mode; return 1; }
-static u32 w_GetConsoleOutputCP() { return 437; }
-static int w_SetConsoleOutputCP(u32 cp) { (void)cp; return 1; }
-static u32 w_GetConsoleCP() { return 437; }
+// NOTE: w_GetConsoleMode deliberately reports 0 so the CRT falls back to
+// WriteFile; changing that would break console output.  The code-page pair,
+// however, is a real observable round-trip.
+static u32 w_GetConsoleOutputCP() { return g_consoleOutputCP; }
+static int w_SetConsoleOutputCP(u32 cp) { g_consoleOutputCP = cp; return 1; }
+static u32 w_GetConsoleCP() { return g_consoleCP; }
+static int w_SetConsoleCP(u32 cp) { g_consoleCP = cp; return 1; }
 
 static int w_GetConsoleScreenBufferInfo(void* h, void* info)
 {

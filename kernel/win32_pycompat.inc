@@ -236,8 +236,17 @@ static const char* w_strerror(int err)
     (void)err;
     return "NovaOS error";
 }
-static void w_set_thread_local_invalid_parameter_handler(void* handler) { (void)handler; }
-static int w_setmode(int fd, int mode) { (void)fd; (void)mode; return 0; }
+static void w_set_thread_local_invalid_parameter_handler(void* handler)
+{
+    g_invalidParamHandler = handler;     // stored for observability
+}
+static int w_setmode(int fd, int mode)
+{
+    (void)fd;
+    // _O_TEXT=0x4000, _O_BINARY=0x8000 -> map to the CRT text/binary mode.
+    g_crtFmode = (mode & 0x4000) ? 0 : (mode & 0x8000) ? 1 : g_crtFmode;
+    return 0;
+}
 static void w_CxxThrowException(void* obj, void* info)
 {
     (void)obj; (void)info;

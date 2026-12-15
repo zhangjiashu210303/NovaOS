@@ -277,10 +277,12 @@ static u32 w_WaitForMultipleObjectsEx(u32 count, void** handles, int waitAll,
 }
 
 static int w_SwitchToThread() { thread_yield(); return 1; }
-static int w_SetThreadPriority(void* th, int prio) { (void)th; (void)prio; return 1; }
-static int w_GetThreadPriority(void* th) { (void)th; return 0; }
-static int w_SetPriorityClass(void* proc, u32 cls) { (void)proc; (void)cls; return 1; }
-static u32 w_GetPriorityClass(void* proc) { (void)proc; return 0x20; }
+// Priority values are stored with a real round-trip.  NovaOS is cooperative
+// so they do not change scheduling, but getters now report what was set.
+static int w_SetThreadPriority(void* th, int prio) { (void)th; g_threadPriority = prio; return 1; }
+static int w_GetThreadPriority(void* th) { (void)th; return g_threadPriority; }
+static int w_SetPriorityClass(void* proc, u32 cls) { (void)proc; g_priorityClass = cls; return 1; }
+static u32 w_GetPriorityClass(void* proc) { (void)proc; return g_priorityClass; }
 
 static void w_GetSystemInfo(void* si)
 {
@@ -307,12 +309,34 @@ static int w_GetVersionExA(void* vi)
 }
 static int w_GetVersionExW(void* vi) { return w_GetVersionExA(vi); }
 
-static u32 w_SetErrorMode(u32 mode) { (void)mode; return 0; }
-static int w_SetThreadErrorMode(u32 mode, u32* old) { (void)mode; if (old) *old = 0; return 1; }
-static u32 w_GetThreadErrorMode() { return 0; }
+// SetErrorMode returns the PREVIOUS mode; SetThreadErrorMode reports it via
+// the out-param.  Both keep a real stored value so callers can read it back.
+static u32 w_SetErrorMode(u32 mode)
+{
+    u32 prev = g_errorMode;
+    g_errorMode = mode;
+    return prev;
+}
+static u32 w_GetErrorMode() { return g_errorMode; }
+static int w_SetThreadErrorMode(u32 mode, u32* old)
+{
+    if (old) *old = g_threadErrorMode;
+    g_threadErrorMode = mode;
+    return 1;
+}
+static u32 w_GetThreadErrorMode() { return g_threadErrorMode; }
 
-static void* w_SetUnhandledExceptionFilter(void* f) { (void)f; return nullptr; }
-static int w_UnhandledExceptionFilter(void* info) { (void)info; return 1; }
+static void* w_SetUnhandledExceptionFilter(void* f)
+{
+    void* prev = g_unhandledFilter;
+    g_unhandledFilter = f;               // stored; no Win32 unwinder to invoke it
+    return prev;
+}
+static int w_UnhandledExceptionFilter(void* info)
+{
+    (void)info;
+    return 1;                            // EXCEPTION_EXECUTE_HANDLER
+}
 static int w_IsDebuggerPresent() { return 0; }
 static int w_IsProcessorFeaturePresent(u32 f)
 {

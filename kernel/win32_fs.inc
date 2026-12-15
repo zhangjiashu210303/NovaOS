@@ -867,22 +867,35 @@ static int w_RemoveDirectoryW(const u16* path)
 
 static u32 w_GetCurrentDirectoryA(u32 cap, char* buf)
 {
-    const char* cwd = "C:\\";
-    u32 n = 3;
+    u32 n = (u32)strlen(g_cwd);
     if (buf && cap) {
         u32 c = n < cap - 1 ? n : cap - 1;
-        memcpy(buf, cwd, c);
+        memcpy(buf, g_cwd, c);
         buf[c] = 0;
     }
     return n;
 }
 static u32 w_GetCurrentDirectoryW(u32 cap, u16* buf)
 {
-    if (buf && cap) a2w("C:\\", buf, (int)cap);
-    return 3;
+    u32 n = (u32)strlen(g_cwd);
+    if (buf && cap) a2w(g_cwd, buf, (int)cap);
+    return n;
 }
-static int w_SetCurrentDirectoryA(const char* path) { (void)path; return 1; }
-static int w_SetCurrentDirectoryW(const u16* path) { (void)path; return 1; }
+static int w_SetCurrentDirectoryA(const char* path)
+{
+    if (!path) return 0;
+    usize n = strlen(path);
+    if (n >= sizeof(g_cwd)) return 0;
+    strcpy(g_cwd, path);
+    return 1;
+}
+static int w_SetCurrentDirectoryW(const u16* path)
+{
+    if (!path) return 0;
+    char a[260];
+    w2a(path, a, sizeof(a));
+    return w_SetCurrentDirectoryA(a);
+}
 
 static u32 w_GetFullPathNameA(const char* name, u32 cap, char* buf, char** filePart)
 {

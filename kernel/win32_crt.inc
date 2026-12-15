@@ -24,6 +24,10 @@ static void CrtSetEnvironment(char** env) { g_crtEnvPtr = env; }
 static int g_crtCommode = 0;
 static int g_crtFmode = 0;
 static int g_crtNewMode = 0;
+static int g_crtAppType = 0;             // _set_app_type
+static int g_crtThreadLocaleFlag = 0;    // _configthreadlocale (returns previous)
+static void* g_crtMathErr = nullptr;     // _setusermatherr
+static int g_crtNarrowArgvMode = 0;      // __acrt_configure_narrow_argv
 
 // Real atexit registry.  MSVC passes an opaque table pointer to the
 // _register_onexit_function family, but many programs also call plain atexit.
@@ -75,7 +79,12 @@ static int w_crt_initterm_e(void** first, void** last)
     return 0;
 }
 
-static int w_crt_initialize_onexit_table(void* table) { (void)table; return 0; }
+static int w_crt_initialize_onexit_table(void* table)
+{
+    // _onexit_table_t = { first, last, end }.  Initialise to an empty table.
+    if (table) memset(table, 0, 3 * sizeof(void*));
+    return 0;
+}
 static int w_crt_register_onexit_function(void* table, void* fn)
 {
     (void)table;
@@ -84,13 +93,18 @@ static int w_crt_register_onexit_function(void* table, void* fn)
 static int w_crt_atexit(void* fn) { return crt_atexit_push(fn); }
 static int w_crt_register_tl_atexit(void* fn) { return crt_atexit_push(fn); }
 
-static int w_crt_set_app_type(int type) { (void)type; return 0; }
+static int w_crt_set_app_type(int type) { g_crtAppType = type; return 0; }
 static int w_crt_set_fmode(int mode) { g_crtFmode = mode; return 0; }
 static int w_crt_set_new_mode(int mode) { g_crtNewMode = mode; return 0; }
-static int w_crt_configthreadlocale(int type) { (void)type; return 0; }
-static int w_crt_setusermatherr(void* fn) { (void)fn; return 0; }
+static int w_crt_configthreadlocale(int type)
+{
+    int prev = g_crtThreadLocaleFlag;
+    g_crtThreadLocaleFlag = type;
+    return prev;                         // MSVC returns the previous setting
+}
+static int w_crt_setusermatherr(void* fn) { g_crtMathErr = fn; return 0; }
 
-static int w_crt_configure_narrow_argv(int mode) { (void)mode; return 0; }
+static int w_crt_configure_narrow_argv(int mode) { g_crtNarrowArgvMode = mode; return 0; }
 static int w_crt_initialize_narrow_environment() { return 0; }
 static char** w_crt_get_initial_narrow_environment()
 {
