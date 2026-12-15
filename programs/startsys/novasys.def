@@ -1,0 +1,7 @@
+LIBRARY NOVASYS
+EXPORTS
+    DllMain
+    nova_mod_init
+    nova_mod_info
+    nova_mod_version
+    nova_mod_state

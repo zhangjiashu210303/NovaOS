@@ -46,6 +46,24 @@ compatibility layer, and support for freestanding Rust programs.
   and dependency reference counting.  Known system DLL names resolve to the
   built-in Win32 shim; images stay mapped for the session and a later load maps
   a fresh copy.
+- **NOVAOS startup chain**: `EFI -> startsystem.nvp -> NovaOS`.  A boot-ESP NVP
+  manifest carries the system label and a `boot.modules` list; after the
+  framebuffer and file systems come up the kernel parses it, maps each listed
+  PE32+ module and only then hands control to the shell.  A minimal static core
+  (paging, heap, IDT, loader, file systems) must stay resident because the
+  loader itself needs it to bootstrap.
+- **NOVAOS-class kernel modules / DLLs**: the registry in `kernel/mod.cpp`
+  tracks every core component and loaded DLL with base/size/health/fault
+  counters.  `NOVASYS.DLL` is a freestanding PE32+ module built by
+  `tools/build-modules.sh`; the `mod` shell command lists the registry and
+  faulting RIPs are attributed to their module for diagnostics.
+- **Crash containment**: a fault inside a PE program or a NOVAOS-class DLL is
+  recovered by rewriting the ISR's iretq frame to a clean shell stack and
+  returning to `nova>` (the crashed frames are discarded) — `crash app` tests
+  this.  A fault in statically linked core code paints a classic blue screen
+  with STOP code, RIP/CR2, registers and a module-tagged stack; `crash kernel`
+  tests it.  The second fault during recovery is always fatal (no infinite
+  restart loop).
 - USB boot: the ESP is preloaded (`\NOVAOS`) so `ls`/`cat`/`run` work on real
   hardware without an NTFS volume.
 - **rustwei**: a freestanding Rust (`no_std`) program linked to the NovaOS
@@ -101,6 +119,13 @@ rem -> RUSTWEI.EXE, OFFICE.EXE, PAINT.EXE in programs\build\
 ```
 Then copy the EXEs into `esp\NOVAOS\` before writing the USB (or run
 `tools\update-usb.ps1`, which deploys `programs\build\*.EXE`).
+
+Kernel module DLL and startup package (Linux cross toolchain):
+
+```bash
+tools/build-modules.sh          # -> esp/NOVAOS/NOVASYS.DLL
+python3 tools/nvp.py pack -m manifest.json -p payload.exe -o esp/NOVAOS/startsystem.nvp
+```
 
 ## Run in QEMU
 

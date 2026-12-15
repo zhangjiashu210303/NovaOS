@@ -22,6 +22,9 @@
 #include "shell.h"
 #include "sysmem.h"
 #include "power.h"
+#include "mod.h"
+#include "boot.h"
+#include "panic.h"
 
 extern "C" void cpu_halt();
 extern "C" void cpu_sti();
@@ -207,7 +210,7 @@ static bool preload_wanted(const char* name)
            name_ends_with(name, ".TXT") || name_ends_with(name, ".APP") ||
            name_ends_with(name, ".DLL") || name_ends_with(name, ".PY") ||
            name_ends_with(name, ".LIB") || name_ends_with(name, ".PYC") ||
-           name_ends_with(name, ".DAT") || name_ends_with(name, ".NVP") ||
+           name_ends_with(name, ".DAT") || name_ends_with_ci(name, ".NVP") ||
            // Document/image fixtures so apps can be handed a real file at launch.
            name_ends_with_ci(name, ".PDF") || name_ends_with_ci(name, ".JPG") ||
            name_ends_with_ci(name, ".JPEG") || name_ends_with_ci(name, ".PNG") ||
@@ -639,6 +642,9 @@ static void start_shell_on_own_stack()
     u64 lo = (u64)(usize)base;
     u64 hi = (lo + stackSize - 256) & ~15ULL;   // keep slack above the first frame
     TebSetCurrentStackBounds(lo, hi);
+    // Crash recovery continuation: a recoverable guest/module fault rewrites
+    // the iretq frame to enter here on a clean stack (faulting frames dropped).
+    PanicSetRecovery((u64)(usize)&PanicRecoveryEntry, hi);
     GdtTss()->rsp0 = hi;
     Task* self = CurrentTask();
     if (self) {
@@ -1135,6 +1141,26 @@ extern "C" EFI_STATUS EFIAPI EfiMain(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* s
     KeyboardInit();
     MouseInit(GpuWidth(), GpuHeight());
     AudioChime();
+
+    // NOVAOS module registry.  The bootstrap core must stay statically linked
+    // (the PE loader itself needs paging/heap/fs), but every driver is tracked
+    // as a module and NOVAOS-class DLLs are loaded from the startup package.
+    NvaModInit();
+    NvaModRegisterCore("paging");
+    NvaModRegisterCore("heap");
+    NvaModRegisterCore("gdt/idt");
+    NvaModRegisterCore("scheduler");
+    NvaModRegisterCore("gpu");
+    NvaModRegisterCore("ata");
+    NvaModRegisterCore("ntfs");
+    NvaModRegisterCore("exfat");
+    NvaModRegisterCore("fat32");
+    NvaModRegisterCore("shell");
+
+    // EFI -> startsystem.nvp -> NovaOS.  The package manifest lists the
+    // driver DLLs to load before control is handed to the interactive shell.
+    if (!BootSystemFromNvp("startsystem.nvp"))
+        serial_printf("BOOT: startsystem.nvp unavailable, built-in startup only\n");
 
     TaskCreate("telemetry", telemetry_task, 0);
     TaskCreate("idle-worker", idle_task, 0);

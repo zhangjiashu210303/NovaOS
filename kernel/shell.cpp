@@ -33,6 +33,8 @@
 #include "ui.h"
 #include "html.h"
 #include "browser_page.h"
+#include "mod.h"
+#include "panic.h"
 #include "net.h"
 #include "media.h"
 
@@ -149,6 +151,9 @@ static void cmd_help()
          "  nvp           list installed NVP packages\n"
          "  nvp info <f>  print a package manifest\n"
          "  nvp run <f>   launch a package\n"
+         "  mod           list NOVAOS modules / driver DLLs\n"
+         "  crash app     simulate a recoverable program fault\n"
+         "  crash kernel  simulate a fatal fault (blue screen)\n"
          "  cmd <file>    run a .CMD/.BAT batch script\n"
          "  3d            open the 3D viewport\n"
          "  gui           open the terminal view\n"
@@ -533,6 +538,20 @@ static void run_command(const char* line)
         } else {
             NvpPrintInfo(arg);
         }
+    }
+    else if (strcmp(cmd, "mod") == 0 || strcmp(cmd, "modules") == 0) {
+        char buf[4096];
+        NvaModList(buf, sizeof(buf));
+        emit(buf);
+        emit("\n");
+    }
+    else if (strcmp(cmd, "crash") == 0) {
+        if (strcmp(arg, "app") == 0)
+            PanicSelfTest(true);       // recoverable: returns to shell
+        else if (strcmp(arg, "kernel") == 0 || strcmp(arg, "bsod") == 0)
+            PanicSelfTest(false);      // fatal: blue screen + halt
+        else
+            emit("usage: crash app | crash kernel\n");
     }
     else if (strcmp(cmd, "cmd") == 0 || strcmp(cmd, "batch") == 0) {
         if (arg[0])

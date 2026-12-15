@@ -1,5 +1,7 @@
 #include "idt.h"
 #include "serial.h"
+#include "mod.h"
+#include "panic.h"
 
 #pragma pack(push, 1)
 struct IdtGate {
@@ -157,5 +159,26 @@ void ExceptionHandler(InterruptRegs* regs)
             serial_printf("\n");
         }
     }
+
+    // Attribute the fault to a module before deciding recover vs. blue screen.
+    const char* faultModule = "kernel core";
+    {
+        NvaModule* m = NvaModFindAddr(regs->rip);
+        if (m) faultModule = m->name;
+        else {
+            extern u64 g_peImageBase;
+            extern u64 g_peImageSize;
+            if (g_peImageSize && regs->rip >= g_peImageBase &&
+                regs->rip < g_peImageBase + g_peImageSize)
+                faultModule = "app";
+        }
+    }
+
+    // Guest/NOVAOS-class DLL faults are rewritten to a clean shell stack and
+    // iretq'd into the recovery entry.  Fatal core faults paint the BSOD.
+    if (PanicTryRecover(regs))
+        return;
+    serial_printf("PANIC: FATAL %s in %s, entering blue screen\n", name, faultModule);
+    PanicBlueScreen(regs, faultModule);
     cpu_halt();
 }
