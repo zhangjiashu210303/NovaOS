@@ -7,7 +7,9 @@ extern "C" {
 }
 
 static const int kPW = 1920, kPH = 1080;
-static bool g_pixelMode = true;    // default: literal official pixels
+// Default OFF: the desktop must be rendered by NovaOS, not by blitting the
+// official reference image.  `lume px` enables this only as a comparison aid.
+static bool g_pixelMode = false;
 
 bool LumePixelMode() { return g_pixelMode; }
 void LumePixelSet(bool on) { g_pixelMode = on; }

@@ -173,9 +173,8 @@ static void cmd_help()
          "  start         toggle the Start menu\n"
          "  launchpad     open the Launchpad app grid\n"
          "  desktop       show the desktop (minimise all)\n"
-         "  lume px       official pixel-exact desktop\n"
-         "  lume live     same official skin (live windows/API)\n"
-         "  lume vector   experimental vector renderer (not exact)\n"
+         "  lume live     real-time software renderer (default)\n"
+         "  lume px       show official reference image (NOT a render)\n"
          "  virtio        list detected VirtIO devices\n"
          "  office        open Notepad Office (word processor)\n"
          "  paint         open Paint Studio (image editor)\n"
@@ -570,18 +569,19 @@ static void run_command(const char* line)
     else if (strcmp(cmd, "lume") == 0) {
         if (strcmp(arg, "px") == 0 || strcmp(arg, "pixel") == 0 ||
             strcmp(arg, "official") == 0 || strcmp(arg, "showcase") == 0 ||
-            strcmp(arg, "live") == 0 || strcmp(arg, "api") == 0) {
+            strcmp(arg, "reference") == 0) {
             LumePixelSet(true);
             g_lumeModeDirty = true;
-            emit("Lume desktop: official pixel-exact skin\n");
-        } else if (strcmp(arg, "vector") == 0 || strcmp(arg, "vec") == 0) {
+            emit("Lume desktop: reference image overlay (NOT a render)\n");
+        } else if (strcmp(arg, "live") == 0 || strcmp(arg, "api") == 0 ||
+                   strcmp(arg, "vector") == 0 || strcmp(arg, "vec") == 0) {
             LumePixelSet(false);
             g_lumeModeDirty = true;
-            emit("Lume desktop: experimental vector renderer (not official)\n");
+            emit("Lume desktop: real-time software renderer\n");
         } else {
             emit(LumePixelMode()
-                 ? "Lume desktop: official pixel-exact skin (use 'lume vector' only for debug)\n"
-                 : "Lume desktop: experimental vector renderer (not official; use 'lume px')\n");
+                 ? "Lume desktop: reference image overlay (NOT a render; use 'lume live')\n"
+                 : "Lume desktop: real-time software renderer\n");
         }
     }
     else if (strcmp(cmd, "crash") == 0) {
