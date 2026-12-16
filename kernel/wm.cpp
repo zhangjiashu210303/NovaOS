@@ -643,16 +643,9 @@ void WmDrawWallpaper(int w, int h)
             u8 r = (u8)((v >> 11) & 0x1F);
             u8 g = (u8)((v >> 5) & 0x3F);
             u8 b = (u8)(v & 0x1F);
-            // Lume wallpaper: keep the cool blue mist faithful to the original
-            // (only a light desaturation), with a gentle top-down darkening so
-            // translucent glass cards still keep crisp text.
+            // Wallpaper is now cropped from the official showcase itself; render
+            // the RGB565 samples unchanged so the mist and tree colours match.
             u32 rr = r * 255 / 31, gg = g * 255 / 63, bb = b * 255 / 31;
-            u32 lum = (rr * 30 + gg * 59 + bb * 11) / 100;
-            rr = (rr * 90 + lum * 10) / 100;
-            gg = (gg * 90 + lum * 10) / 100;
-            bb = (bb * 90 + lum * 10) / 100;
-            u32 shade = 250 - (u32)y * 26 / (h > 0 ? h : 1);  // 250..224
-            rr = rr * shade / 255; gg = gg * shade / 255; bb = bb * shade / 255;
             GpuPixel(x, y, GpuColor((u8)rr, (u8)gg, (u8)bb));
         }
     }

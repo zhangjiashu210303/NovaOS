@@ -11,7 +11,7 @@ from PIL import Image
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.environ.get(
     "NOVA_WALLPAPER_SRC",
-    os.path.join(ROOT, "assets", "wallpapers", "lume-misty-forest.png"),
+    os.path.join(ROOT, "assets", "wallpapers", "lume-official-clean.png"),
 )
 W, H = 480, 270
 

@@ -69,6 +69,8 @@ def main():
     ap.add_argument('--keys', default='')
     ap.add_argument('--mouse', default='',
                     help='comma separated x,y positions to move/click the pointer')
+    ap.add_argument('--cmd', default='',
+                    help='raw monitor commands separated by semicolons')
     ap.add_argument('--shot', default='build/shot.ppm')
     ap.add_argument('--boot-timeout', type=float, default=90.0)
     ap.add_argument('--mem', default='4096M')
@@ -139,6 +141,9 @@ def main():
         print('booted=%s in %.1fs' % (booted, time.time() - t0))
 
         time.sleep(args.hold)
+        if args.cmd:
+            monitor([c for c in args.cmd.split(';') if c])
+            time.sleep(1.0)
         if args.mouse:
             pts = [p.split(',') for p in args.mouse.split(';') if p]
             cur = [0, 0]
