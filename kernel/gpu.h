@@ -55,6 +55,14 @@ void GpuGlassPanel(int x, int y, int w, int h, int radius,
                    u32 tint, u8 fillAlpha, int blurRadius,
                    u32 border, u8 borderAlpha, u32 highlight, u8 highlightAlpha);
 
+// Liquid glass: lens refraction at the rounded edges, chromatic fringe,
+// graded rim and specular highlight.  Unlike GpuGlassPanel this keeps the
+// centre clear instead of turning the backdrop into frosted plastic.
+void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
+                        u32 tint, u8 tintAlpha,
+                        u32 rim, u8 rimAlpha,
+                        u32 specular, u8 specAlpha);
+
 void GpuDrawChar(char c, int x, int y, u32 color, int scale = 1);
 void GpuDrawText(const char* text, int x, int y, u32 color, int scale = 1);
 void GpuDrawTextShadow(const char* text, int x, int y, u32 color, u32 shadow, int scale = 1);

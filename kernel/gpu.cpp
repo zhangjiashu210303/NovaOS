@@ -565,6 +565,131 @@ void GpuTopHighlight(int x, int y, int w, int radius, u32 color, u8 alpha)
     }
 }
 
+// Scratch for liquid-glass refraction.  Largest Lume panel is 292x296; keep
+// headroom for the full app strip (110x520) and a few future panels.
+static u32 g_liquidScratch[131072];
+
+// Integer sqrt: freestanding link has no libm, and squared distances here are
+// small enough (< 200k) that this exact bit-scan is cheaper than a call.
+static int liquid_isqrt(int v)
+{
+    unsigned int n = (unsigned int)v, res = 0, bit = 1u << 30;
+    while (bit > n) bit >>= 2;
+    while (bit) {
+        if (n >= res + bit) { n -= res + bit; res = (res >> 1) + bit; }
+        else res >>= 1;
+        bit >>= 2;
+    }
+    return (int)res;
+}
+
+static float liquid_sd(int px, int py, int x, int y, int w, int h, int r)
+{
+    int hw = w / 2, hh = h / 2;
+    int cx = x + hw, cy = y + hh;
+    int ax = px - cx; if (ax < 0) ax = -ax;
+    int ay = py - cy; if (ay < 0) ay = -ay;
+    int qx = ax - (hw - r); if (qx < 0) qx = 0;
+    int qy = ay - (hh - r); if (qy < 0) qy = 0;
+    int dist = liquid_isqrt(qx * qx + qy * qy);
+    return (float)(dist - r);
+}
+
+void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
+                        u32 tint, u8 tintAlpha,
+                        u32 rim, u8 rimAlpha,
+                        u32 specular, u8 specAlpha)
+{
+    if (w <= 0 || h <= 0) return;
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    if (x2 <= x1 || y2 <= y1) return;
+    int cw = x2 - x1, ch = y2 - y1;
+    if ((usize)cw * ch > sizeof(g_liquidScratch) / sizeof(g_liquidScratch[0])) return;
+    if (radius < 1) radius = 1;
+    if (radius > w / 2) radius = w / 2;
+    if (radius > h / 2) radius = h / 2;
+
+    // Snapshot the backdrop before touching it: refraction must sample the
+    // unmodified wallpaper, not the pixels we are currently writing.
+    for (int yy = 0; yy < ch; ++yy)
+        for (int xx = 0; xx < cw; ++xx)
+            g_liquidScratch[(usize)yy * cw + xx] =
+                g_info.back[(usize)(y1 + yy) * g_stride + x1 + xx];
+
+    auto sample = [&](int lx, int ly) -> u32 {
+        if (lx < 0) lx = 0; else if (lx >= cw) lx = cw - 1;
+        if (ly < 0) ly = 0; else if (ly >= ch) ly = ch - 1;
+        return g_liquidScratch[(usize)ly * cw + lx];
+    };
+
+    int hw = w / 2, hh = h / 2;
+    int icx = x + hw, icy = y + hh;
+    for (int py = y1; py < y2; ++py) {
+        for (int px = x1; px < x2; ++px) {
+            float sd = liquid_sd(px, py, x, y, w, h, radius);
+            if (sd >= 0) continue;             // outside the rounded lens
+            float edge = -sd;
+            float k = 1.0f - edge / 20.0f;    // refraction falls off inward
+            if (k < 0) k = 0; else if (k > 1) k = 1;
+            k = k * k * (3 - 2 * k);
+
+            int ax = px - icx; if (ax < 0) ax = -ax;
+            int ay = py - icy; if (ay < 0) ay = -ay;
+            int qx = ax - (hw - radius); if (qx < 0) qx = 0;
+            int qy = ay - (hh - radius); if (qy < 0) qy = 0;
+            float nx = 0, ny = 0;
+            if (qx > 0 || qy > 0) {
+                int len = liquid_isqrt(qx * qx + qy * qy);
+                if (len < 1) len = 1;
+                nx = ((float)qx / len) * (px < icx ? -1 : 1);
+                ny = ((float)qy / len) * (py < icy ? -1 : 1);
+            } else {
+                int dl = px - x, dr = x + w - px;
+                int dt = py - y, db = y + h - py;
+                int m = dl; nx = -1; ny = 0;
+                if (dr < m) { m = dr; nx = 1; ny = 0; }
+                if (dt < m) { m = dt; nx = 0; ny = -1; }
+                if (db < m) { m = db; nx = 0; ny = 1; }
+            }
+
+            // The lens bends the backdrop toward the centre near the rim.
+            int ox = (int)(nx * 11.0f * k);
+            int oy = (int)(ny * 11.0f * k);
+            int fringe = (int)(2.0f * k);
+            u32 cr = sample(px - x1 + ox + fringe, py - y1 + oy);
+            u32 cg = sample(px - x1 + ox,          py - y1 + oy);
+            u32 cb = sample(px - x1 + ox - fringe, py - y1 + oy);
+            u32 c = GpuColor((u8)((cr >> 16) & 0xFF),
+                             (u8)((cg >> 8) & 0xFF),
+                             (u8)(cb & 0xFF));
+            c = GpuBlend(c, tint, tintAlpha);
+
+            // Graded 1px rim: bright at the top, quieter at the bottom.
+            if (edge < 3.0f) {
+                int a = (int)(rimAlpha * (3.0f - edge) / 3.0f);
+                c = GpuBlend(c, rim, (u8)a);
+            }
+            // Top specular strip and a faint diagonal caustic sweep.
+            int top = py - y;
+            if (top < 12 && edge < 16) {
+                int a = (int)(specAlpha * (12 - top) / 12);
+                c = GpuBlend(c, specular, (u8)a);
+            }
+            int sweep = ((px - x) * 7 + (py - y) * 10) % 420;
+            int band = sweep > 210 ? sweep - 210 : 210 - sweep;
+            if (band < 18 && edge < 26) {
+                int a = (int)((18 - band) * specAlpha / 520);
+                c = GpuBlend(c, specular, (u8)a);
+            }
+            g_info.back[(usize)py * g_stride + px] = c;
+        }
+    }
+}
+
 void GpuGlassPanel(int x, int y, int w, int h, int radius,
                    u32 tint, u8 fillAlpha, int blurRadius,
                    u32 border, u8 borderAlpha, u32 highlight, u8 highlightAlpha)

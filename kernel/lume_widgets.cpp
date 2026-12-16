@@ -39,16 +39,14 @@ const int APPS_X = COL2_X + COL_W + GAP;        // 606
 // Official card samples at 1920x1080: calendar ~(66,93,114), weather
 // ~(38,76,101), perf ~(22,60,83).  A vertical gradient plus blur reproduces
 // that falloff instead of one flat plastic wash.
-void glass_card(int x, int y, int w, int h, int r, int wash = 145)
+void glass_card(int x, int y, int w, int h, int r, int wash = 72)
 {
-    GpuBlurRect(x, y, w, h, 12);
-    GpuFillRoundRectAlpha(x, y, w, h, r, C(18, 42, 62), wash);
-    GpuFillRoundRectAlpha(x + 1, y + 1, w - 2, h * 2 / 5, r ? r - 1 : 0,
-                          C(130, 175, 205), 14);
-    GpuFillRoundRectAlpha(x + 1, y + h * 3 / 5, w - 2, h * 2 / 5, r ? r - 1 : 0,
-                          C(0, 10, 24), 30);
-    GpuDrawRoundRectAlpha(x, y, w, h, r, C(200, 235, 250), 120, 1);
-    GpuTopHighlight(x, y, w, r, C(230, 250, 255), 110);
+    // Liquid glass is a lens, not frosted plastic: keep the centre clear and
+    // let refraction / dispersion / rim light do the work.  No pre-blur here.
+    GpuLiquidGlassRect(x, y, w, h, r,
+                       C(18, 42, 62), (u8)wash,
+                       C(215, 242, 255), 170,
+                       C(255, 255, 255), 82);
 }
 
 // Body text uses the smooth 8x16 Lume face; hero numbers use the native 32px

@@ -40,6 +40,11 @@
 #include "media.h"
 #include "lume_widgets.h"
 #include "launchpad.h"
+#include "lume_pixel.h"
+
+// Set when the Lume renderer mode changes so the cached desktop background
+// is repainted from the new source on the next draw.
+static bool g_lumeModeDirty = false;
 
 static const int MAX_LINES = 64;
 static const int LINE_CHARS = 128;
@@ -168,6 +173,8 @@ static void cmd_help()
          "  start         toggle the Start menu\n"
          "  launchpad     open the Launchpad app grid\n"
          "  desktop       show the desktop (minimise all)\n"
+         "  lume px       official pixel-exact showcase desktop (no cursor)\n"
+         "  lume live     live API desktop with liquid glass\n"
          "  virtio        list detected VirtIO devices\n"
          "  office        open Notepad Office (word processor)\n"
          "  paint         open Paint Studio (image editor)\n"
@@ -558,6 +565,22 @@ static void run_command(const char* line)
     }
     else if (strcmp(cmd, "launchpad") == 0) {
         if (!LaunchpadIsOpen()) LaunchpadToggle();
+    }
+    else if (strcmp(cmd, "lume") == 0) {
+        if (strcmp(arg, "px") == 0 || strcmp(arg, "pixel") == 0 ||
+            strcmp(arg, "official") == 0 || strcmp(arg, "showcase") == 0) {
+            LumePixelSet(true);
+            g_lumeModeDirty = true;
+            emit("Lume desktop: official pixel-exact mode\n");
+        } else if (strcmp(arg, "live") == 0 || strcmp(arg, "api") == 0) {
+            LumePixelSet(false);
+            g_lumeModeDirty = true;
+            emit("Lume desktop: live API liquid-glass mode\n");
+        } else {
+            emit(LumePixelMode()
+                 ? "Lume desktop: official pixel-exact mode (use 'lume live' for liquid glass)\n"
+                 : "Lume desktop: live API liquid-glass mode (use 'lume px' for exact pixels)\n");
+        }
     }
     else if (strcmp(cmd, "crash") == 0) {
         if (strcmp(arg, "app") == 0)
@@ -1478,22 +1501,40 @@ static void draw_desktop()
     layout_init();
     GpuResetClip();
     uiAnimBeginFrame();
+    if (g_lumeModeDirty) {
+        // Force a fresh background snapshot from the newly selected renderer.
+        g_bg = nullptr;
+        g_bgW = 0;
+        g_bgH = 0;
+        g_lumeModeDirty = false;
+    }
     if (!g_bg || g_bgW != (u32)g_lw || g_bgH != (u32)g_lh) {
         g_bg = (u32*)kmalloc_aligned((usize)g_lw * g_lh * 4, 16);
         g_bgW = g_bg ? (u32)g_lw : 0;
         g_bgH = g_bg ? (u32)g_lh : 0;
-        WmDrawWallpaper(g_lw, g_lh);
+        if (LumePixelMode())
+            LumePixelDraw(g_lw, g_lh);
+        else
+            WmDrawWallpaper(g_lw, g_lh);
         if (g_bg)
             memcpy(g_bg, GpuInfo().back, (usize)g_lw * g_lh * 4);
     } else {
         memcpy(GpuInfo().back, g_bg, (usize)g_lw * g_lh * 4);
     }
-    if (!g_bg)
-        WmDrawWallpaper(g_lw, g_lh);
+    if (!g_bg) {
+        if (LumePixelMode())
+            LumePixelDraw(g_lw, g_lh);
+        else
+            WmDrawWallpaper(g_lw, g_lh);
+    }
 
-    // Lume widget column sits on the desktop, under windows and the dock.
-    LumeWidgetsDraw(g_mx, g_my);
-    draw_taskbar(g_mx, g_my);
+    // In pixel-exact mode the official screenshot already contains the widgets,
+    // dock and Dynamic Island; drawing the live layer again would double them.
+    if (!LumePixelMode()) {
+        // Lume widget column sits on the desktop, under windows and the dock.
+        LumeWidgetsDraw(g_mx, g_my);
+        draw_taskbar(g_mx, g_my);
+    }
     WmDrawAll(g_mx, g_my, paint_content);
     // Snap preview sits above windows but below the Start menu.
     WmDrawSnapPreview();
@@ -1502,11 +1543,15 @@ static void draw_desktop()
     // Launchpad is the topmost overlay (full-screen app grid).
     LaunchpadDraw(g_mx, g_my, g_lw, g_lh);
     // Dynamic Island stays above every overlay, like the real hardware notch.
-    LumeIslandDraw(g_lw);
+    if (!LumePixelMode())
+        LumeIslandDraw(g_lw);
 
     GpuResetClip();
     cursor_save(g_mx, g_my);
-    draw_cursor(g_mx, g_my);
+    // Pixel-exact mode is a showcase surface: the official reference has no
+    // pointer, so keep the framebuffer byte-identical apart from live windows.
+    if (!LumePixelMode())
+        draw_cursor(g_mx, g_my);
 }
 
 static void handle_click(int mx, int my)
@@ -1722,13 +1767,15 @@ void ShellRun()
             }
             g_lastDraw = now;
         } else if (moved) {
-            int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
-            cursor_restore();
-            cursor_save(g_mx, g_my);
-            draw_cursor(g_mx, g_my);
-            if (oldX >= 0)
-                GpuPresentRect(oldX - 1, oldY - 1, CURSOR_CW + 2, CURSOR_CH + 2);
-            GpuPresentRect(g_mx - 1, g_my - 1, CURSOR_CW + 2, CURSOR_CH + 2);
+            if (!LumePixelMode()) {
+                int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
+                cursor_restore();
+                cursor_save(g_mx, g_my);
+                draw_cursor(g_mx, g_my);
+                if (oldX >= 0)
+                    GpuPresentRect(oldX - 1, oldY - 1, CURSOR_CW + 2, CURSOR_CH + 2);
+                GpuPresentRect(g_mx - 1, g_my - 1, CURSOR_CW + 2, CURSOR_CH + 2);
+            }
         } else {
             // Nothing changed: sleep until the timer / keyboard / mouse IRQ
             // wakes us.  Polling the PS/2 ports at full speed traps out of the
