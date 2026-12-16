@@ -3,6 +3,7 @@
 #include "font16x32.h"
 #include "font8x16.h"
 #include "font_cjk.h"
+#include "font_lume.h"
 
 static GpuModeInfo g_info{};
 static u32* g_fb = nullptr;
@@ -12,6 +13,7 @@ static u16 g_xmap[8192];
 static int g_clip_x = 0, g_clip_y = 0, g_clip_w = 0, g_clip_h = 0;
 static bool g_clip_on = false;
 static bool g_smallFont = false;
+static bool g_lumeFont = false;
 // Native drivers may hand us a framebuffer that is already the drawing
 // surface (virtio-gpu attaches guest RAM as the resource backing store).  In
 // that case the 8 MiB backbuffer -> framebuffer memcpy on every present is
@@ -20,6 +22,24 @@ static bool g_directFramebuffer = false;
 
 void GpuSetSmallFont(bool on) { g_smallFont = on; }
 bool GpuSmallFont() { return g_smallFont; }
+void GpuSetLumeFont(bool on) { g_lumeFont = on; }
+
+// Blit a 4-bit coverage glyph.  The small face is 16px, the hero face is a
+// native 32px raster so large headings are not just blown-up small glyphs.
+static void lume_blit_rows(const u8* rows, int stride, int w, int h,
+                           int x, int y, u32 color, int sx, int sy)
+{
+    if (!rows || sx < 1 || sy < 1) return;
+    for (int row = 0; row < h; ++row) {
+        for (int col = 0; col < w; ++col) {
+            u8 packed = rows[row * stride + (col >> 1)];
+            int nib = (col & 1) ? (packed & 0x0F) : (packed >> 4);
+            if (!nib) continue;
+            GpuFillRectAlpha(x + col * sx, y + row * sy, sx, sy,
+                             color, (u8)(nib * 17));
+        }
+    }
+}
 
 bool GpuInit(u64 fb_phys, u32 width, u32 height, u32 pitch, u32 format, void* backbuffer,
              u32 virtualWidth, u32 virtualHeight)
@@ -559,6 +579,19 @@ void GpuGlassPanel(int x, int y, int w, int h, int radius,
 void GpuDrawChar(char c, int x, int y, u32 color, int scale)
 {
     if (scale < 1) scale = 1;
+    if (g_lumeFont && (unsigned char)c >= 32 && (unsigned char)c <= 126) {
+        u32 cp = (u32)(unsigned char)c;
+        if (g_smallFont) {
+            const LumeGlyph* g = LumeAsciiGlyph(cp);
+            lume_blit_rows(g->rows, g->stride, g->w, g->h,
+                           x, y, color, scale, scale);
+        } else {
+            const LumeBigGlyph* g = LumeBigAsciiGlyph(cp);
+            lume_blit_rows(g->rows, g->stride, g->w, g->h,
+                           x, y, color, scale, scale);
+        }
+        return;
+    }
     if ((unsigned char)c < 32 || (unsigned char)c > 126)
         c = '?';
     const u16* glyph = g_font16x32[(unsigned char)c - 32];
@@ -623,6 +656,23 @@ static u32 utf8_decode(const char* s, int* len)
 // face simply draws them at an even 2x2, which stays square.
 static void draw_cjk(u32 cp, int x, int y, u32 color, int scale)
 {
+    if (g_lumeFont) {
+        if (g_smallFont) {
+            const LumeGlyph* g = LumeCjkGlyph(cp);
+            if (g) {
+                lume_blit_rows(g->rows, g->stride, g->w, g->h,
+                               x, y, color, scale, scale);
+                return;
+            }
+        } else {
+            const LumeBigGlyph* g = LumeBigCjkGlyph(cp);
+            if (g) {
+                lume_blit_rows(g->rows, g->stride, g->w, g->h,
+                               x, y, color, scale, scale);
+                return;
+            }
+        }
+    }
     int i = CjkFind(cp);
     if (i < 0) { GpuDrawChar('?', x, y, color, scale); return; }
     const u16* rows = g_cjkFont[i].rows;

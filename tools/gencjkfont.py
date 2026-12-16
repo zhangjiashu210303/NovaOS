@@ -21,7 +21,7 @@ CANDIDATES = [
     r"C:\Windows\Fonts\simkai.ttf",   # 楷体
     r"C:\Windows\Fonts\STKAITI.TTF",  # 华文楷体
     r"C:\Windows\Fonts\msyh.ttc",     # 微软雅黑 (fallback)
-    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",  # Linux
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",  # Linux: bold sans for crisp UI text
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 ]
 
@@ -37,7 +37,7 @@ def pick_font():
 
 def wanted(cp):
     return (0x4E00 <= cp <= 0x9FFF or 0x3000 <= cp <= 0x303F or
-            0xFF01 <= cp <= 0xFF60 or cp in (0x00B7, 0x2014, 0x2026))
+            0xFF01 <= cp <= 0xFF60 or cp in (0x00B7, 0x00B0, 0x2014, 0x2026))
 
 
 def main():

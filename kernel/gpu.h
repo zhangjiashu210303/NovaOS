@@ -67,6 +67,10 @@ int  GpuTextHeight(int scale = 1);
 void GpuSetSmallFont(bool on);
 bool GpuSmallFont();
 
+// Lume Desktop uses a smooth 4-bit alpha font instead of the kernel's 1-bit
+// terminal face.  The flag is scoped to widgets so legacy UI is unaffected.
+void GpuSetLumeFont(bool on);
+
 u32 GpuColor(u8 r, u8 g, u8 b);
 u32 GpuBlend(u32 dst, u32 src, u8 alpha);
 u32 GpuWidth();
