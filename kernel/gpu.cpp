@@ -4,6 +4,7 @@
 #include "font8x16.h"
 #include "font_cjk.h"
 #include "font_lume.h"
+#include "lume_refraction_table.h"
 
 static GpuModeInfo g_info{};
 static u32* g_fb = nullptr;
@@ -14,6 +15,7 @@ static int g_clip_x = 0, g_clip_y = 0, g_clip_w = 0, g_clip_h = 0;
 static bool g_clip_on = false;
 static bool g_smallFont = false;
 static bool g_lumeFont = false;
+static bool g_lumeHalf = false;
 // Native drivers may hand us a framebuffer that is already the drawing
 // surface (virtio-gpu attaches guest RAM as the resource backing store).  In
 // that case the 8 MiB backbuffer -> framebuffer memcpy on every present is
@@ -23,9 +25,40 @@ static bool g_directFramebuffer = false;
 void GpuSetSmallFont(bool on) { g_smallFont = on; }
 bool GpuSmallFont() { return g_smallFont; }
 void GpuSetLumeFont(bool on) { g_lumeFont = on; }
+void GpuSetLumeHalf(bool on) { g_lumeHalf = on; }
+bool GpuLumeHalf() { return g_lumeHalf; }
 
 // Blit a 4-bit coverage glyph.  The small face is 16px, the hero face is a
 // native 32px raster so large headings are not just blown-up small glyphs.
+// Half-size blit for the Lume big face: sample 32px glyphs down to 16px so
+// per-card titles can use the smooth display hierarchy of the official UI
+// without a second font table.
+static void lume_blit_rows_half(const u8* rows, int stride, int w, int h,
+                                int x, int y, u32 color)
+{
+    if (!rows) return;
+    int hw = w / 2, hh = h / 2;
+    for (int row = 0; row < hh; ++row) {
+        int sr = row * 2, sr2 = row * 2 + 1;
+        if (sr2 >= h) sr2 = h - 1;
+        for (int col = 0; col < hw; ++col) {
+            int sc = col * 2, sc2 = col * 2 + 1;
+            if (sc2 >= w) sc2 = w - 1;
+            int cov = 0;
+            const int rs[2] = {sr, sr2};
+            const int cs[2] = {sc, sc2};
+            for (int i = 0; i < 2; ++i) {
+                for (int j = 0; j < 2; ++j) {
+                    u8 packed = rows[rs[i] * stride + (cs[j] >> 1)];
+                    cov += (cs[j] & 1) ? (packed & 0x0F) : (packed >> 4);
+                }
+            }
+            if (!cov) continue;
+            GpuFillRectAlpha(x + col, y + row, 1, 1, color, (u8)(cov * 17 / 4));
+        }
+    }
+}
+
 static void lume_blit_rows(const u8* rows, int stride, int w, int h,
                            int x, int y, u32 color, int sx, int sy)
 {
@@ -363,6 +396,23 @@ void GpuFillCircle(int cx, int cy, int radius, u32 color)
     }
 }
 
+// 1px circle outline (for checkbox rings etc.)
+void GpuDrawCircleOutline(int cx, int cy, int radius, u32 color)
+{
+    if (radius <= 0) return;
+    int x = radius, y = 0, err = 1 - x;
+    while (x >= y) {
+        GpuPixel(cx + x, cy + y, color); GpuPixel(cx + y, cy + x, color);
+        GpuPixel(cx - y, cy + x, color); GpuPixel(cx - x, cy + y, color);
+        GpuPixel(cx - x, cy - y, color); GpuPixel(cx - y, cy - x, color);
+        GpuPixel(cx + y, cy - x, color); GpuPixel(cx + x, cy - y, color);
+        ++y;
+        if (err < 0) err += 2 * y + 1;
+        else { --x; err += 2 * (y - x) + 1; }
+    }
+}
+
+
 void GpuFillRoundRect(int x, int y, int w, int h, int radius, u32 color)
 {
     if (radius <= 0) {
@@ -567,7 +617,7 @@ void GpuTopHighlight(int x, int y, int w, int radius, u32 color, u8 alpha)
 
 // Scratch for liquid-glass refraction.  Largest Lume panel is 292x296; keep
 // headroom for the full app strip (110x520) and a few future panels.
-static u32 g_liquidScratch[131072];
+static u32 g_liquidScratch[524288];
 
 // Integer sqrt: freestanding link has no libm, and squared distances here are
 // small enough (< 200k) that this exact bit-scan is cheaper than a call.
@@ -583,16 +633,19 @@ static int liquid_isqrt(int v)
     return (int)res;
 }
 
-static float liquid_sd(int px, int py, int x, int y, int w, int h, int r)
+static float liquid_sd(float px, float py, int x, int y, int w, int h, int r)
 {
-    int hw = w / 2, hh = h / 2;
-    int cx = x + hw, cy = y + hh;
-    int ax = px - cx; if (ax < 0) ax = -ax;
-    int ay = py - cy; if (ay < 0) ay = -ay;
-    int qx = ax - (hw - r); if (qx < 0) qx = 0;
-    int qy = ay - (hh - r); if (qy < 0) qy = 0;
-    int dist = liquid_isqrt(qx * qx + qy * qy);
-    return (float)(dist - r);
+    float hw = 0.5f * (float)w, hh = 0.5f * (float)h;
+    float cx = (float)x + hw, cy = (float)y + hh;
+    float ax = px - cx; if (ax < 0) ax = -ax;
+    float ay = py - cy; if (ay < 0) ay = -ay;
+    float qx = ax - (hw - (float)r); if (qx < 0) qx = 0;
+    float qy = ay - (hh - (float)r); if (qy < 0) qy = 0;
+    // 1/64 px fixed point so pixel centres land on the true boundary.
+    int ix = (int)(qx * 64.0f + 0.5f);
+    int iy = (int)(qy * 64.0f + 0.5f);
+    int dsc = liquid_isqrt(ix * ix + iy * iy);
+    return (float)dsc * (1.0f / 64.0f) - (float)r;
 }
 
 void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
@@ -621,6 +674,10 @@ void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
                 g_info.back[(usize)(y1 + yy) * g_stride + x1 + xx];
 
     auto sample = [&](int lx, int ly) -> u32 {
+        // Mirror instead of clamp so the edge refraction bends interior
+        // content outward instead of smearing one border column.
+        if (lx < 0) lx = -lx; else if (lx >= cw) lx = 2 * cw - 2 - lx;
+        if (ly < 0) ly = -ly; else if (ly >= ch) ly = 2 * ch - 2 - ly;
         if (lx < 0) lx = 0; else if (lx >= cw) lx = cw - 1;
         if (ly < 0) ly = 0; else if (ly >= ch) ly = ch - 1;
         return g_liquidScratch[(usize)ly * cw + lx];
@@ -630,12 +687,28 @@ void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
     int icx = x + hw, icy = y + hh;
     for (int py = y1; py < y2; ++py) {
         for (int px = x1; px < x2; ++px) {
-            float sd = liquid_sd(px, py, x, y, w, h, radius);
-            if (sd >= 0) continue;             // outside the rounded lens
+            float sd = liquid_sd((float)px + 0.5f, (float)py + 0.5f,
+                                 x, y, w, h, radius);
+            if (sd > 0.5f) continue;           // outside the rounded lens
+            float cov = 0.5f - sd;             // 1px antialiased edge coverage
+            if (cov > 1.0f) cov = 1.0f;
+            if (cov < 0.0f) continue;
             float edge = -sd;
-            float k = 1.0f - edge / 20.0f;    // refraction falls off inward
-            if (k < 0) k = 0; else if (k > 1) k = 1;
-            k = k * k * (3 - 2 * k);
+            if (edge < 0.0f) edge = 0.0f;
+            // Real lens optics (ported from gentpan/liquidglass): a squircle
+            // surface h(s)=(1-(1-s)^k)^(1/k) bends a vertical ray by
+            // tan(theta-asin(sin(theta)/ior)).  The profile is precomputed in
+            // lume_refraction_table.h (no libm in the freestanding kernel).
+            // It is 1 at the bezel and 0 in the clear centre.
+            float bezel = 0.30f * (float)(w < h ? w : h);
+            if (bezel < 4.0f) bezel = 4.0f;
+            float sf = edge / bezel;
+            float k = 0.0f;
+            if (sf < 1.0f) {
+                int ti = (int)(sf * 512.0f + 0.5f);
+                if (ti > 512) ti = 512;
+                k = g_liquidProfile[ti];
+            }
 
             int ax = px - icx; if (ax < 0) ax = -ax;
             int ay = py - icy; if (ay < 0) ay = -ay;
@@ -656,36 +729,57 @@ void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
                 if (db < m) { m = db; nx = 0; ny = 1; }
             }
 
-            // The lens bends the backdrop toward the centre near the rim.
+            // Snell displacement with a 12% channel spread: blue bends most,
+            // giving the chromatic fringe of a real convex liquid lens.
             int ox = (int)(nx * 11.0f * k);
             int oy = (int)(ny * 11.0f * k);
-            int fringe = (int)(2.0f * k);
-            u32 cr = sample(px - x1 + ox + fringe, py - y1 + oy);
-            u32 cg = sample(px - x1 + ox,          py - y1 + oy);
-            u32 cb = sample(px - x1 + ox - fringe, py - y1 + oy);
+            int oxg = (int)(nx * 11.66f * k);
+            int oyg = (int)(ny * 11.66f * k);
+            int oxb = (int)(nx * 12.32f * k);
+            int oyb = (int)(ny * 12.32f * k);
+            u32 cr = sample(px - x1 + ox,  py - y1 + oy);
+            u32 cg = sample(px - x1 + oxg, py - y1 + oyg);
+            u32 cb = sample(px - x1 + oxb, py - y1 + oyb);
             u32 c = GpuColor((u8)((cr >> 16) & 0xFF),
                              (u8)((cg >> 8) & 0xFF),
                              (u8)(cb & 0xFF));
-            c = GpuBlend(c, tint, tintAlpha);
+            // tint is stored as GpuColor()-encoded 0xAARRGGBB in the BGR frame
+            c = GpuBlend(c, (tint & 0xFFFFFF) | 0xFF000000u, tintAlpha);
+            // depth darkening toward the bottom of the pane
+            int shadeK = (int)((py - y) * 18 / (h > 0 ? h : 1));
+            u32 r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+            r = r > (u32)shadeK ? r - shadeK : 0;
+            g = g > (u32)shadeK ? g - shadeK : 0;
+            b = b > (u32)shadeK ? b - shadeK : 0;
 
-            // Graded 1px rim: bright at the top, quieter at the bottom.
-            if (edge < 3.0f) {
-                int a = (int)(rimAlpha * (3.0f - edge) / 3.0f);
-                c = GpuBlend(c, rim, (u8)a);
+            // Optical rim: the pane catches near-white light on its top edge
+            // and only faintly on the sides / bottom (measured from the
+            // official frame: top row ~236, sides +25, bottom +60).
+            {
+                // Specular rim: a crisp 2px line plus a soft 10px inner glow,
+                // lit from the upper-left (lightAngle -120 in the web engine).
+                float crisp = 1.0f - edge / 2.0f;
+                if (crisp < 0.0f) crisp = 0.0f;
+                float glow = 1.0f - edge / 10.0f;
+                if (glow < 0.0f) glow = 0.0f;
+                float facing = nx * -0.5f + ny * -0.866f;
+                float shade = facing > 0.0f ? facing : -0.4f * facing;
+                float wsum = (crisp * crisp + 0.3f * glow * glow) *
+                             (0.12f + 0.88f * shade);
+                if (wsum > 1.0f) wsum = 1.0f;
+                int a = (int)(rimAlpha * wsum);
+                if (a > 255) a = 255;
+                r = r + (((rim >> 16) & 0xFF) - (int)r) * a / 255;
+                g = g + (((rim >> 8) & 0xFF) - (int)g) * a / 255;
+                b = b + ((rim & 0xFF) - (int)b) * a / 255;
             }
-            // Top specular strip and a faint diagonal caustic sweep.
-            int top = py - y;
-            if (top < 12 && edge < 16) {
-                int a = (int)(specAlpha * (12 - top) / 12);
-                c = GpuBlend(c, specular, (u8)a);
+            (void)specular; (void)specAlpha;
+            u32 outc = GpuColor((u8)r, (u8)g, (u8)b);
+            if (cov < 1.0f) {
+                u32 oc = g_liquidScratch[(usize)(py - y1) * cw + (px - x1)];
+                outc = GpuBlend(oc, outc, (u8)(int)(cov * 255.0f + 0.5f));
             }
-            int sweep = ((px - x) * 7 + (py - y) * 10) % 420;
-            int band = sweep > 210 ? sweep - 210 : 210 - sweep;
-            if (band < 18 && edge < 26) {
-                int a = (int)((18 - band) * specAlpha / 520);
-                c = GpuBlend(c, specular, (u8)a);
-            }
-            g_info.back[(usize)py * g_stride + px] = c;
+            g_info.back[(usize)py * g_stride + px] = outc;
         }
     }
 }
@@ -712,8 +806,11 @@ void GpuDrawChar(char c, int x, int y, u32 color, int scale)
                            x, y, color, scale, scale);
         } else {
             const LumeBigGlyph* g = LumeBigAsciiGlyph(cp);
-            lume_blit_rows(g->rows, g->stride, g->w, g->h,
-                           x, y, color, scale, scale);
+            if (g_lumeHalf && scale == 1)
+                lume_blit_rows_half(g->rows, g->stride, g->w, g->h, x, y, color);
+            else
+                lume_blit_rows(g->rows, g->stride, g->w, g->h,
+                               x, y, color, scale, scale);
         }
         return;
     }
@@ -792,8 +889,12 @@ static void draw_cjk(u32 cp, int x, int y, u32 color, int scale)
         } else {
             const LumeBigGlyph* g = LumeBigCjkGlyph(cp);
             if (g) {
-                lume_blit_rows(g->rows, g->stride, g->w, g->h,
-                               x, y, color, scale, scale);
+                if (g_lumeHalf && scale == 1)
+                    lume_blit_rows_half(g->rows, g->stride, g->w, g->h,
+                                        x, y, color);
+                else
+                    lume_blit_rows(g->rows, g->stride, g->w, g->h,
+                                   x, y, color, scale, scale);
                 return;
             }
         }
@@ -842,12 +943,117 @@ void GpuDrawText(const char* text, int x, int y, u32 color, int scale)
         if (cp == '\t') { cx += 4 * cw; text += len; continue; }
         if (cp >= 0x80) {
             draw_cjk(cp, cx, y, color, scale);
-            cx += (g_smallFont ? 16 : 32) * scale;
+            cx += g_lumeFont ? (g_smallFont ? 12 : 32) * scale
+                             : (g_smallFont ? 16 : 32) * scale;
         } else {
             GpuDrawChar((char)cp, cx, y, color, scale);
-            cx += cw;
+            cx += g_lumeFont ? (g_smallFont ? 6 : 16) * scale : cw;
         }
         text += len;
+    }
+}
+
+
+
+// Anisotropic big-glyph text for condensed display lines (e.g. 十月廿二).
+void GpuDrawLumeAniso(const char* text, int x, int y, u32 color, int sx, int sy, int adv)
+{
+    if (!text || sx < 1 || sy < 1) return;
+    int cx = x;
+    while (*text) {
+        int len = 1;
+        u32 cp = utf8_decode(text, &len);
+        if (cp >= 0x80) {
+            const LumeBigGlyph* g = LumeBigCjkGlyph(cp);
+            if (g) lume_blit_rows(g->rows, g->stride, g->w, g->h, cx, y, color, sx, sy);
+            cx += adv;
+        } else {
+            const LumeBigGlyph* g = LumeBigAsciiGlyph(cp);
+            if (g) lume_blit_rows(g->rows, g->stride, g->w, g->h, cx, y, color, sx, sy);
+            cx += adv;
+        }
+        text += len;
+    }
+}
+
+static void lume_blit_rows_scaled(const u8* rows, int stride, int w, int h,
+                                   int x, int y, u32 color, int xpct, int ypct)
+{
+    if (!rows || xpct < 1 || ypct < 1) return;
+    int dw = (w * xpct + 50) / 100;
+    int dh = (h * ypct + 50) / 100;
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    for (int row = 0; row < dh; ++row) {
+        int sr = row * h / dh;
+        for (int col = 0; col < dw; ++col) {
+            int sc = col * w / dw;
+            u8 packed = rows[sr * stride + (sc >> 1)];
+            int nib = (sc & 1) ? (packed & 0x0F) : (packed >> 4);
+            if (!nib) continue;
+            GpuFillRectAlpha(x + col, y + row, 1, 1, color, (u8)(nib * 17));
+        }
+    }
+}
+
+void GpuDrawLumeScaled(const char* text, int x, int y, u32 color, int xpct, int ypct, int adv)
+{
+    if (!text) return;
+    int cx = x;
+    while (*text) {
+        int len = 1;
+        u32 cp = utf8_decode(text, &len);
+        if (cp >= 0x80) {
+            const LumeBigGlyph* g = LumeBigCjkGlyph(cp);
+            if (g) lume_blit_rows_scaled(g->rows, g->stride, g->w, g->h, cx, y, color, xpct, ypct);
+        } else {
+            const LumeBigGlyph* g = LumeBigAsciiGlyph(cp);
+            if (g) lume_blit_rows_scaled(g->rows, g->stride, g->w, g->h, cx, y, color, xpct, ypct);
+        }
+        cx += adv;
+        text += len;
+    }
+}
+
+void GpuDrawLumeSmallScaled(const char* text, int x, int y, u32 color,
+                            int xpct, int ypct, int advA, int advC)
+{
+    if (!text) return;
+    int cx = x;
+    while (*text) {
+        int len = 1;
+        u32 cp = utf8_decode(text, &len);
+        if (cp >= 0x80) {
+            const LumeGlyph* g = LumeCjkGlyph(cp);
+            if (g) lume_blit_rows_scaled(g->rows, g->stride, g->w, g->h, cx, y, color, xpct, ypct);
+            cx += advC;
+        } else {
+            const LumeGlyph* g = LumeAsciiGlyph(cp);
+            if (g) lume_blit_rows_scaled(g->rows, g->stride, g->w, g->h, cx, y, color, xpct, ypct);
+            cx += advA;
+        }
+        text += len;
+    }
+}
+
+void GpuBlitRGBA(int x, int y, int w, int h, const u32* pixels)
+{
+    if (!pixels || w <= 0 || h <= 0) return;
+    int x1 = x, y1 = y, x2 = x + w, y2 = y + h;
+    if (x1 < g_clip_x) x1 = g_clip_x;
+    if (y1 < g_clip_y) y1 = g_clip_y;
+    if (x2 > g_clip_x + g_clip_w) x2 = g_clip_x + g_clip_w;
+    if (y2 > g_clip_y + g_clip_h) y2 = g_clip_y + g_clip_h;
+    if (x2 <= x1 || y2 <= y1) return;
+    for (int yy = y1; yy < y2; ++yy) {
+        u32* row = g_info.back + (usize)yy * g_stride;
+        for (int xx = x1; xx < x2; ++xx) {
+            u32 c = pixels[(usize)(yy - y) * w + (xx - x)];
+            u8 a = (u8)(c >> 24);
+            if (!a) continue;
+            if (a == 255) row[xx] = c & 0xFFFFFF;
+            else row[xx] = GpuBlend(row[xx], c & 0xFFFFFF, a);
+        }
     }
 }
 
@@ -870,7 +1076,11 @@ int GpuTextWidth(const char* text, int scale)
             if (w > maxw) maxw = w;
             w = 0;
         } else if (cp != '\r') {
-            w += cp >= 0x80 ? (g_smallFont ? 16 : 32) * scale : cw;
+            if (g_lumeFont)
+                w += (cp >= 0x80 ? (g_smallFont ? 12 : 32)
+                                 : (g_smallFont ? 6 : 16)) * scale;
+            else
+                w += cp >= 0x80 ? (g_smallFont ? 16 : 32) * scale : cw;
         }
         text += len;
     }

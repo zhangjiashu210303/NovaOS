@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert a wallpaper image into a compact RGB565 bitmap.
 
-Output: kernel/wallpaper.bin (480x270, little-endian RGB565) plus the NASM
+Output: kernel/wallpaper.bin (1920x1080, little-endian RGB565) plus the NASM
 wrapper kernel/wallpaper.asm that links it into the EFI image as `g_wallpaper`.
 The kernel decodes/scales it once into the cached desktop background.
 """
@@ -13,24 +13,17 @@ SRC = os.environ.get(
     "NOVA_WALLPAPER_SRC",
     os.path.join(ROOT, "assets", "wallpapers", "lume-official-clean.png"),
 )
-W, H = 480, 270
+W, H = 1920, 1080
 
 img = Image.open(SRC).convert("RGB")
-# Fill the 16:9 frame with the wallpaper, cropping the centre if needed.
-target_ratio = W / H
-src_ratio = img.width / img.height
-if src_ratio > target_ratio:
-    crop_w = int(img.height * target_ratio)
-    img = img.crop(((img.width - crop_w) // 2, 0,
-                    (img.width - crop_w) // 2 + crop_w, img.height))
-else:
-    crop_h = int(img.width / target_ratio)
-    img = img.crop((0, (img.height - crop_h) // 2,
-                    img.width, (img.height - crop_h) // 2 + crop_h))
-img = img.resize((W, H), Image.LANCZOS)
+# The clean wallpaper source is already a full-height crop of the right side
+# of the official 1920x1080 frame; stretch it to the 16:9 backing bitmap so no
+# trees are cut off by a second centre crop.
+if img.size != (W, H):
+    img = img.resize((W, H), Image.LANCZOS)
 
 out = bytearray()
-for r, g, b in img.getdata():
+for r, g, b in img.get_flattened_data():
     v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
     out += bytes((v & 0xFF, v >> 8))
 

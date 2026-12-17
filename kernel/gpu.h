@@ -34,6 +34,10 @@ void GpuDrawRect(int x, int y, int w, int h, u32 color, int thickness = 1);
 void GpuDrawLine(int x0, int y0, int x1, int y1, u32 color);
 void GpuDrawLineWidth(int x0, int y0, int x1, int y1, u32 color, int width);
 void GpuFillCircle(int cx, int cy, int radius, u32 color);
+void GpuDrawCircleOutline(int cx, int cy, int radius, u32 color);
+void GpuDrawLumeScaled(const char* text, int x, int y, u32 color, int xpct, int ypct, int adv);
+void GpuDrawLumeSmallScaled(const char* text, int x, int y, u32 color, int xpct, int ypct, int advA, int advC);
+void GpuBlitRGBA(int x, int y, int w, int h, const u32* pixels);
 void GpuFillRoundRect(int x, int y, int w, int h, int radius, u32 color);
 void GpuGradientV(int x, int y, int w, int h, u32 top, u32 bottom);
 
@@ -65,6 +69,8 @@ void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
 
 void GpuDrawChar(char c, int x, int y, u32 color, int scale = 1);
 void GpuDrawText(const char* text, int x, int y, u32 color, int scale = 1);
+// Draw big Lume glyphs with anisotropic scale (condensed / stretched display text).
+void GpuDrawLumeAniso(const char* text, int x, int y, u32 color, int sx, int sy, int adv);
 void GpuDrawTextShadow(const char* text, int x, int y, u32 color, u32 shadow, int scale = 1);
 int  GpuTextWidth(const char* text, int scale = 1);
 int  GpuTextHeight(int scale = 1);
@@ -78,6 +84,10 @@ bool GpuSmallFont();
 // Lume Desktop uses a smooth 4-bit alpha font instead of the kernel's 1-bit
 // terminal face.  The flag is scoped to widgets so legacy UI is unaffected.
 void GpuSetLumeFont(bool on);
+// Use the 32px display face sampled down to 16px (for medium card titles /
+// labels that need a different optical weight than the 16px body face).
+void GpuSetLumeHalf(bool on);
+bool GpuLumeHalf();
 
 u32 GpuColor(u8 r, u8 g, u8 b);
 u32 GpuBlend(u32 dst, u32 src, u8 alpha);

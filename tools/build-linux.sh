@@ -9,7 +9,7 @@ OUT="${OUT:-build-linux}"
 mkdir -p "$OUT" esp/EFI/BOOT
 
 SRCS="main serial format gdt idt paging heap gpu gpu_drv gl vk bootfs fs ramfs ui virtio ata ntfs exfat fat32 audio keyboard mouse power gfx3d tasking wm wifi icons files settings startmenu d2d1 drv html net media shell pe nvp dll mod boot panic subsys lume_widgets launchpad lume_pixel teb win32 wifi_crypto usb"
-ASMS="entry lowlevel isr wallpaper lume_ui"
+ASMS="entry lowlevel isr wallpaper lume_ui lume_ui_mask"
 
 CFLAGS=(--target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility
   -std=c++20 -O3 -fvectorize -fslp-vectorize -ffreestanding -fno-exceptions -fno-rtti

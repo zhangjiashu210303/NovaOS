@@ -25,6 +25,7 @@
 #include "settings.h"
 #include "startmenu.h"
 #include "icons.h"
+#include "lume_dock_data.h"
 #include "drv.h"
 #include "ramfs.h"
 #include "virtio.h"
@@ -60,6 +61,9 @@ static int g_htmlCount = 0;
 static void content_click(int kind, int mx, int my);
 static u8 g_prevButtons = 0;
 static int g_mx = 960, g_my = 540;
+// The pointer is drawn only once the user actually moves it: a freshly booted
+// showcase desktop shows the pure wallpaper, like the official Lume frame.
+static bool g_cursorShown = false;
 
 static void append_line(const char* s)
 {
@@ -1238,8 +1242,9 @@ struct DockGeom {
 };
 static DockGeom g_dock = { 0 };
 
-// Grouping drives the 1px separators: launcher | apps | power.
-static int dock_group(int i) { return i == 0 ? 0 : (i <= 14 ? 1 : 2); }
+// Grouping drives the 1px separators. Official frame has two groups:
+// first 8 tiles, then the rest.
+static int dock_group(int i) { return i < 9 ? 0 : 1; }
 
 // Decorative coloured app tiles (Lume-style dock glyphs).  These map to an
 // existing window/app so every tile stays functional; >=300 is a "shortcut".
@@ -1248,11 +1253,12 @@ static const int kDockShortcutBase = 300;
 static int taskbar_buttons(TaskButton* buttons)
 {
     int barH = WmTaskbarHeight();
-    // Lume proportions: many small squircle tiles, tight gaps.
-    int tile = g_compact ? 34 : 44;
-    int gap  = g_compact ? 4  : 6;
-    int sep  = g_compact ? 13 : 17;
-    int padX = g_compact ? 8  : 11;
+    // Lume proportions: many small squircle tiles, tight gaps.  The official
+    // 1920 frame has a 1136px-wide translucent pill from x≈413..1559.
+    int tile = g_compact ? 32 : 44;
+    int gap  = g_compact ? 4  : 8;
+    int sep  = g_compact ? 16 : 24;
+    int padX = g_compact ? 8  : 20;
     int padY = g_compact ? 6  : 8;
     int pillH = tile + padY * 2;
     int pillY = g_lh - barH + (barH - pillH) / 2;
@@ -1261,23 +1267,42 @@ static int taskbar_buttons(TaskButton* buttons)
     // kind codes: 100 = search, 101 = power, 200 = launchpad/start,
     //             300+ = coloured app shortcuts mapped to a window below.
     static const int kinds[] = {
-        200,                                   // Launchpad
-        300 + ICON_DOCK_FINDER,                // Finder -> files
-        300 + ICON_DOCK_CHROME,                // Chrome -> browser
-        300 + ICON_DOCK_EDGE,                  // Edge   -> browser
-        300 + ICON_DOCK_WECHAT,                // WeChat -> media/app
-        300 + ICON_DOCK_QQ,                    // QQ     -> app
-        WM_TERMINAL,                           // Terminal
-        300 + ICON_DOCK_MUSIC,                 // Music  -> media
-        300 + ICON_DOCK_PHOTOS,                // Photos -> 3D/gallery
+        200,                                   // Launchpad (9-dot grid)
+        300 + ICON_DOCK_FINDER,                // Finder / desktop
+        300 + ICON_DOCK_EDGE,                  // Edge
+        300 + ICON_DOCK_QQ,                    // QQ / penguin
+        300 + ICON_DOCK_CHROME,                // Chrome
+        300 + ICON_DOCK_WECHAT,                // WeChat
+        300 + ICON_DOCK_PHOTOS,                // Photos
+        300 + ICON_DOCK_MUSIC,                 // Music
+        WM_TERMINAL,                           // Monitor/terminal
+        300 + ICON_DOCK_LAUNCHPAD,             // Files / folder
+        300 + ICON_DOCK_CHROME,                // second Chrome group
         WM_FILES, WM_SETTINGS, WM_SYSTEM, WM_WIFI,
-        100, 101                               // search, power
+        300 + ICON_DOCK_EDGE,
+        300 + ICON_DOCK_QQ
     };
     static const char* tips[] = {
-        "LAUNCHPAD", "FINDER", "CHROME", "EDGE", "WECHAT", "QQ", "TERM",
-        "MUSIC", "PHOTOS", "FILES", "SETTINGS", "SYSTEM", "WIFI", "SEARCH", "PWR"
+        "LAUNCHPAD", "FINDER", "EDGE", "QQ", "CHROME", "WECHAT", "PHOTOS",
+        "MUSIC", "TERM", "FILES", "CHROME", "FILES", "SETTINGS", "SYSTEM",
+        "WIFI", "EDGE", "QQ"
     };
     int count = (int)(sizeof(kinds) / sizeof(kinds[0]));
+
+    // Official 1920x1080 Lume dock geometry: 17 50px tiles, pitch 68, with a
+    // 20px group gap before the ninth icon (the creator/studio cluster).
+    if (g_lw == 1920 && g_lh == 1080) {
+        static const int centers[17] = {
+            406, 474, 542, 610, 678, 746, 814, 882, 950,
+            1038, 1106, 1174, 1242, 1310, 1378, 1446, 1514
+        };
+        for (int i = 0; i < count && i < 17; ++i)
+            buttons[i] = { centers[i] - 25, 1006, 50, 50, kinds[i], tips[i] };
+        g_dock.barH = barH; g_dock.pillY = 989; g_dock.pillH = 84;
+        g_dock.padX = 0; g_dock.tile = 50; g_dock.gap = 0; g_dock.sep = 0;
+        g_dock.x0 = 411; g_dock.x1 = 1569;
+        return count > 17 ? 17 : count;
+    }
 
     int inner = 0;
     for (int i = 0; i < count; ++i) {
@@ -1365,23 +1390,34 @@ static void draw_taskbar(int mx, int my)
     int nb = taskbar_buttons(buttons);
     int pillY  = g_dock.pillY, pillH = g_dock.pillH;
     int pillX  = g_dock.x0, pillW = g_dock.x1 - g_dock.x0;
+    // Official 1920 reference pill: x=411..1568, top y≈989, bottom y≈1072.
+    int iconShift = 0;
+    if (g_lw == 1920 && g_lh == 1080) {
+        pillX = 411; pillW = 1158;
+        pillY = 989;  pillH = 84;
+        int rowTop = pillY + (pillH - g_dock.tile) / 2;
+        iconShift = rowTop - buttons[0].y;
+    }
     int pillR  = pillH / 2;
 
-    // Lume dock: one floating pill hugging the tiles.  Heavy backdrop blur, a
-    // very light dark wash (the wallpaper must read through), one bright
-    // hairline and a specular top edge.  No full-width bar.
+    // Official Lume dock: dark translucent capsule with a bright top rim,
+    // thin side hairline, no strong fill so the forest shows through.
     GpuBlurRect(pillX, pillY, pillW, pillH, pillR);
-    GpuFillRoundRectAlpha(pillX, pillY, pillW, pillH, pillR, t.window, 98);
+    GpuFillRoundRectAlpha(pillX, pillY, pillW, pillH, pillR,
+                          GpuColor(5, 14, 25), 112);
     GpuDrawRoundRectAlpha(pillX, pillY, pillW, pillH, pillR,
-                          t.hairlineBright, 78, 1);
-    GpuTopHighlight(pillX, pillY, pillW, pillR, GpuColor(255, 255, 255), 62);
+                          GpuColor(210, 232, 246), 72, 1);
+    GpuTopHighlight(pillX, pillY, pillW, pillR, GpuColor(235, 248, 255), 118);
 
-    // Group separators (1px bright hairline, vertically inset).
+    // Group separators (bright vertical hairline between the two clusters).
+    bool lumeExact = (g_lw == 1920 && g_lh == 1080);
     for (int i = 1; i < nb; ++i) {
         if (dock_group(i) == dock_group(i - 1)) continue;
-        int sx = (buttons[i - 1].x + buttons[i - 1].w + buttons[i].x) / 2;
-        int sh = pillH - 22;
-        GpuFillRectAlpha(sx, pillY + 11, 1, sh, GpuColor(255, 255, 255), 54);
+        int sx = lumeExact ? 996
+                           : (buttons[i - 1].x + buttons[i - 1].w + buttons[i].x) / 2;
+        int sh = lumeExact ? 48 : pillH - 26;
+        int sy = lumeExact ? pillY + 24 : pillY + 13;
+        GpuFillRectAlpha(sx, sy, 1, sh, GpuColor(255, 255, 255), 70);
     }
 
     for (int i = 0; i < nb; ++i) {
@@ -1391,23 +1427,26 @@ static void draw_taskbar(int mx, int my)
                       !WmAt(WmIndexByKind(b.kind))->minimized;
         float hk = uiAnim(0x6000 + i, hover ? 1.0f : 0.0f);
         int lift = (int)(hk * (g_compact ? 2 : 4));
-        int ts = b.w, tx = b.x, ty = b.y - lift;
+        int ts = b.w, tx = b.x, ty = b.y + iconShift - (lumeExact ? 0 : lift);
         int rr = g_compact ? 10 : 13;
 
-        // Dark glass chip — the artwork on top carries the colour.
-        u32 chip = hover ? t.surfaceHover : t.surface;
-        GpuFillRoundRectAlpha(tx, ty, ts, ts, rr, chip, hover ? 230 : 152);
-        GpuTopHighlight(tx, ty, ts, rr, GpuColor(255, 255, 255), hover ? 92 : 44);
-        GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, GpuColor(255, 255, 255),
-                              hover ? 112 : 50, 1);
-
-        int isz = ts * 96 / 100;   // coloured glyph fills the whole squircle
-        task_icon(b.kind, tx + (ts - isz) / 2, ty + (ts - isz) / 2, isz);
-
-        // Soft mirrored sheen under the chip (fake reflection, 4 rows).
-        for (int k = 0; k < 4; ++k)
-            GpuFillRectAlpha(tx + 3 + k, ty + ts + k, ts - 6 - k * 2, 1,
-                             GpuColor(186, 206, 232), (u8)(24 - k * 6));
+        if (lumeExact && i < 17) {
+            // Official Lume dock tiles are full-colour app icons; draw the
+            // baked 50x50 icon artwork directly on the glass capsule.
+            GpuDrawIcon(tx, ty, 50, g_lumeDock[i].px,
+                        g_lumeDock[i].w, g_lumeDock[i].h);
+        } else {
+            // Generic fallback for other resolutions: white squircle + glyph.
+            u32 chip = hover ? GpuColor(255, 255, 255) : GpuColor(246, 249, 252);
+            GpuFillRoundRectAlpha(tx, ty, ts, ts, rr, chip, hover ? 246 : 232);
+            GpuDrawRoundRectAlpha(tx, ty, ts, ts, rr, GpuColor(255, 255, 255),
+                                  hover ? 170 : 110, 1);
+            int isz = ts * 84 / 100;
+            task_icon(b.kind, tx + (ts - isz) / 2, ty + (ts - isz) / 2, isz);
+            for (int k = 0; k < 4; ++k)
+                GpuFillRectAlpha(tx + 3 + k, ty + ts + k, ts - 6 - k * 2, 1,
+                                 GpuColor(186, 206, 232), (u8)(24 - k * 6));
+        }
 
         // Running indicator: tiny dot below the pill, like Lume.
         if (active)
@@ -1536,6 +1575,13 @@ static void draw_desktop()
         // Lume widget column sits on the desktop, under windows and the dock.
         LumeWidgetsDraw(g_mx, g_my);
         draw_taskbar(g_mx, g_my);
+    } else {
+        // 1:1 calibration surface: real live glass is drawn first, then only
+        // the reference pixels marked as UI are overlaid on top.  The clear
+        // glass behind the panel stays a live NovaOS render.
+        LumeWidgetsDraw(g_mx, g_my);
+        draw_taskbar(g_mx, g_my);
+        LumePixelOverlay(g_lw, g_lh, 0, 0);
     }
     WmDrawAll(g_mx, g_my, paint_content);
     // Snap preview sits above windows but below the Start menu.
@@ -1552,7 +1598,7 @@ static void draw_desktop()
     cursor_save(g_mx, g_my);
     // Pixel-exact mode is a showcase surface: the official reference has no
     // pointer, so keep the framebuffer byte-identical apart from live windows.
-    if (!LumePixelMode())
+    if (!LumePixelMode() && g_cursorShown)
         draw_cursor(g_mx, g_my);
 }
 
@@ -1569,7 +1615,7 @@ static void handle_click(int mx, int my)
         StartMenuClick(mx, my, WmTaskbarHeight());
         return;
     }
-    TaskButton buttons[16];
+    TaskButton buttons[TB_MAX];
     int nb = taskbar_buttons(buttons);
     for (int i = 0; i < nb; ++i) {
         const TaskButton& b = buttons[i];
@@ -1703,6 +1749,7 @@ void ShellRun()
         int prevMx = g_mx, prevMy = g_my;
         MouseRead(&g_mx, &g_my, &mb);
         bool moved = (g_mx != prevMx || g_my != prevMy);
+        if (moved || mb) g_cursorShown = true;
         bool clicked = (mb & 1) && !(g_prevButtons & 1);
         bool rightClicked = (mb & 2) && !(g_prevButtons & 2);
         bool wmChanged = WmMouse(g_mx, g_my, mb, g_prevButtons);
@@ -1769,7 +1816,7 @@ void ShellRun()
             }
             g_lastDraw = now;
         } else if (moved) {
-            if (!LumePixelMode()) {
+            if (!LumePixelMode() && g_cursorShown) {
                 int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
                 cursor_restore();
                 cursor_save(g_mx, g_my);

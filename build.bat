@@ -22,7 +22,7 @@ if not exist "%NASM%" set "NASM=nasm.exe"
 set "CFLAGS=/nologo /c /std:c++20 /O2 /GS- /GR- /EHs-c- /Zl /W3 /wd4391 /utf-8 /D_CRT_SECURE_NO_WARNINGS"
 set "LDFLAGS=/nologo /SUBSYSTEM:EFI_APPLICATION /ENTRY:EfiEntry /MACHINE:X64 /NODEFAULTLIB /OUT:build\BOOTX64.EFI /BASE:0x10000000 /INCREMENTAL:NO /MAP:build\NovaOS.map"
 set "SRCS=main.cpp serial.cpp format.cpp gdt.cpp idt.cpp paging.cpp heap.cpp gpu.cpp gpu_drv.cpp bootfs.cpp fs.cpp ramfs.cpp ui.cpp virtio.cpp ata.cpp ntfs.cpp exfat.cpp fat32.cpp audio.cpp keyboard.cpp mouse.cpp power.cpp gfx3d.cpp tasking.cpp wm.cpp wifi.cpp icons.cpp files.cpp settings.cpp startmenu.cpp d2d1.cpp drv.cpp html.cpp net.cpp media.cpp shell.cpp pe.cpp nvp.cpp dll.cpp mod.cpp boot.cpp panic.cpp subsys.cpp lume_widgets.cpp launchpad.cpp lume_pixel.cpp teb.cpp win32.cpp usb.cpp"
-set "ASMS=entry.asm lowlevel.asm isr.asm wallpaper.asm lume_ui.asm"
+set "ASMS=entry.asm lowlevel.asm isr.asm wallpaper.asm lume_ui.asm lume_ui_mask.asm"
 
 echo [1/3] assembling NASM sources
 for %%f in (%ASMS%) do (

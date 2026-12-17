@@ -37,7 +37,7 @@ struct AppSurface {
 };
 static AppSurface g_surfaces[WM_MAX_WINDOWS];
 
-static const int WP_W = 480, WP_H = 270;
+static const int WP_W = 1920, WP_H = 1080;
 static WmContentClickFn g_contentClick = nullptr;
 static AppSurface* surface_for_win(int index);   // defined below
 

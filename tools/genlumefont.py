@@ -16,8 +16,11 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "kernel", "font_lume.h")
+# Use the official Lume UI resource faces when available (GPL/OFL-compatible
+# assets checked into the Lume tree), while retaining Noto CJK as the fallback
+# for Chinese glyphs.  The big display face is the airy geometric Lume font.
 FONT_REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
-FONT_BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+FONT_BOLD = "/tmp/Quicksand.otf" if os.path.exists("/tmp/Quicksand.otf") else "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
 
 
 def wanted(cp):
@@ -98,11 +101,14 @@ def main():
         f.write("struct LumeGlyph { u32 cp; u8 w; u8 h; u8 stride; u8 rows[128]; };\n")
         f.write("struct LumeBigGlyph { u32 cp; u8 w; u8 h; u8 stride; u8 rows[512]; };\n\n")
 
+        # Chinese glyphs never come from the Latin display face: Quicksand
+        # has no CJK coverage, which previously produced blank big glyphs.
+        FONT_CJK_BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
         groups = [
-            ("g_lumeAscii", ascii_cps, 8, 16, 16, "LumeGlyph", FONT_REG),
-            ("g_lumeCjk", cjk_cps, 16, 16, 16, "LumeGlyph", FONT_REG),
+            ("g_lumeAscii", ascii_cps, 8, 12, 12, "LumeGlyph", FONT_REG),
+            ("g_lumeCjk", cjk_cps, 12, 12, 12, "LumeGlyph", FONT_REG),
             ("g_lumeBigAscii", ascii_cps, 16, 32, 32, "LumeBigGlyph", FONT_BOLD),
-            ("g_lumeBigCjk", cjk_cps, 32, 32, 32, "LumeBigGlyph", FONT_BOLD),
+            ("g_lumeBigCjk", cjk_cps, 32, 32, 32, "LumeBigGlyph", FONT_CJK_BOLD),
         ]
         arrays = {}
         for name, group, cw, chh, max_size, ctype, path in groups:

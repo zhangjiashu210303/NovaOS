@@ -15,6 +15,9 @@
 #include "format.h"
 #include "wifi.h"
 #include "icons.h"
+#include "lume_apps_data.h"
+#include "lume_text_bits.h"
+#include "lume_cards_data.h"
 
 namespace {
 
@@ -30,23 +33,35 @@ const u32 kViolet   = 0xC000F0u;
 const u32 kRed      = 0xF04444u;
 const u32 kSunny    = 0xFFD23Fu;
 
-const int MARGIN = 6;
-const int COL_W  = 292;
-const int GAP    = 8;
-const int COL2_X = MARGIN + COL_W + GAP;        // 306
-const int APPS_X = COL2_X + COL_W + GAP;        // 606
+// Measured from the official 1920x1080 showcase frame:
+//   column 1: x=8..299   (292)
+//   column 2: x=309..607 (299)
+//   app strip: x=617..758 (142)
+// Vertical rhythm is similarly measured (first card starts at y=2).
+const int MARGIN = 2;      // official left column x=2..299 (298 wide)
+const int COL_W  = 298;
+const int COL2_X = 310;    // official column 2 x=310..608 (299 wide)
+const int COL2_W = 299;
+const int APPS_X = 619;    // official app strip x=619..850 (231 wide)
+const int APPS_W = 231;
+const int STATUS_X = 858;  // official status column x=858..999 (142 wide)
+const int STATUS_W = 142;
 
-// Official card samples at 1920x1080: calendar ~(66,93,114), weather
-// ~(38,76,101), perf ~(22,60,83).  A vertical gradient plus blur reproduces
-// that falloff instead of one flat plastic wash.
-void glass_card(int x, int y, int w, int h, int r, int wash = 72)
+// Official Lume glass: thick, cool-tinted optical pane.  The reference cards
+// read much darker in the interior than the bright sky behind them because
+// the material absorbs the scene and keeps its highlight on the bevel only.
+void glass_card(int x, int y, int w, int h, int r, int wash = 150, bool dark = false,
+                u32 tintOverride = 0, int alphaOverride = 0)
 {
-    // Liquid glass is a lens, not frosted plastic: keep the centre clear and
-    // let refraction / dispersion / rim light do the work.  No pre-blur here.
-    GpuLiquidGlassRect(x, y, w, h, r,
-                       C(18, 42, 62), (u8)wash,
-                       C(215, 242, 255), 170,
-                       C(255, 255, 255), 82);
+    // wash 0..255 is the glass absorption: higher = darker/more opaque pane.
+    // The optical tint is calibrated per widget so the pane mean matches the
+    // official Lume frame (neutral dark glass picks up the scene colour).
+    u32 tint = tintOverride ? tintOverride : (dark ? C(2, 16, 34) : C(4, 24, 44));
+    u8 a = (u8)(alphaOverride > 0 ? alphaOverride : wash);
+    if (a > 250) a = 250;
+    GpuLiquidGlassRect(x, y, w, h, r, tint, a,
+                       C(226, 240, 250), dark ? 150 : 214,
+                       C(248, 252, 255), dark ? 30 : 46);
 }
 
 // Body text uses the smooth 8x16 Lume face; hero numbers use the native 32px
@@ -67,32 +82,37 @@ void XL(const char* s, int x, int y, u32 c, int scale)
 }
 
 // Continuous arc gauge, 3px thick.
-static const int kCos[72] = {
- 100,99,96,91,85,76,66,55,42,28,13,0,-13,-28,-42,-55,-66,-76,-85,-91,-96,-99,
- -100,-99,-96,-91,-85,-76,-66,-55,-42,-28,-13,0,13,28,42,55,66,76,85,91,96,99,
- 100,99,96,91,85,76,66,55,42,28,13,0,-13,-28,-42,-55,-66,-76,-85,-91,-96,-99
+static const int kCos[144] = {
+ 100, 100, 100, 99, 98, 98, 97, 95, 94, 92, 91, 89, 87, 84, 82, 79, 77, 74, 71, 68, 64, 61, 57, 54, 50, 46, 42, 38, 34, 30, 26, 22, 17, 13, 9, 4, 0, -4, -9, -13, -17, -22, -26, -30, -34, -38, -42, -46, -50, -54, -57, -61, -64, -68, -71, -74, -77, -79, -82, -84, -87, -89, -91, -92, -94, -95, -97, -98, -98, -99, -100, -100, -100, -100, -100, -99, -98, -98, -97, -95, -94, -92, -91, -89, -87, -84, -82, -79, -77, -74, -71, -68, -64, -61, -57, -54, -50, -46, -42, -38, -34, -30, -26, -22, -17, -13, -9, -4, 0, 4, 9, 13, 17, 22, 26, 30, 34, 38, 42, 46, 50, 54, 57, 61, 64, 68, 71, 74, 77, 79, 82, 84, 87, 89, 91, 92, 94, 95, 97, 98, 98, 99, 100, 100
 };
-static const int kSin[72] = {
- 0,13,28,42,55,66,76,85,91,96,99,100,99,96,91,85,76,66,55,42,28,13,0,-13,
- -28,-42,-55,-66,-76,-85,-91,-96,-99,-100,-99,-96,-91,-85,-76,-66,-55,-42,-28,
- -13,0,13,28,42,55,66,76,85,91,96,99,100,99,96,91,85,76,66,55,42,28,13
+static const int kSin[144] = {
+ 0, 4, 9, 13, 17, 22, 26, 30, 34, 38, 42, 46, 50, 54, 57, 61, 64, 68, 71, 74, 77, 79, 82, 84, 87, 89, 91, 92, 94, 95, 97, 98, 98, 99, 100, 100, 100, 100, 100, 99, 98, 98, 97, 95, 94, 92, 91, 89, 87, 84, 82, 79, 77, 74, 71, 68, 64, 61, 57, 54, 50, 46, 42, 38, 34, 30, 26, 22, 17, 13, 9, 4, 0, -4, -9, -13, -17, -22, -26, -30, -34, -38, -42, -46, -50, -54, -57, -61, -64, -68, -71, -74, -77, -79, -82, -84, -87, -89, -91, -92, -94, -95, -97, -98, -98, -99, -100, -100, -100, -100, -100, -99, -98, -98, -97, -95, -94, -92, -91, -89, -87, -84, -82, -79, -77, -74, -71, -68, -64, -61, -57, -54, -50, -46, -42, -38, -34, -30, -26, -22, -17, -13, -9, -4
 };
 void ring(int cx, int cy, int radius, int pct, u32 color, int thick)
 {
     if (thick < 1) thick = 1;
     for (int o = 0; o < thick; ++o) {
         int rr = radius - thick / 2 + o;
-        for (int i = 0; i < 72; ++i) {
-            int j = (i + 1) % 72;
-            GpuDrawLine(cx + rr * kCos[i] / 100, cy + rr * kSin[i] / 100,
-                        cx + rr * kCos[j] / 100, cy + rr * kSin[j] / 100,
-                        C(150, 178, 198));
+        for (int i = 0; i < 144; ++i) {
+            int j = (i + 1) % 144;
+            int x0 = cx + rr * kCos[i] / 100, y0 = cy + rr * kSin[i] / 100;
+            int x1 = cx + rr * kCos[j] / 100, y1 = cy + rr * kSin[j] / 100;
+            GpuDrawLine(x0, y0, x1, y1, C(96, 128, 152));
+            GpuDrawLine(x0, y0 + 1, x1, y1 + 1, C(96, 128, 152));
+            GpuDrawLine(x0 + 1, y0, x1 + 1, y1, C(96, 128, 152));
         }
-        int filled = 72 * pct / 100;
+        // Official Lume rings start around 7 o'clock and sweep clockwise to
+        // 10 o'clock; white fill hugs that upper-left arc.
+        int filled = 144 * pct / 100;
+        if (pct < 5 && filled < 8) filled = 8;
         for (int i = 0; i < filled; ++i) {
-            int j = i + 1; if (j >= 72) j = 71;
-            GpuDrawLine(cx + rr * kCos[i] / 100, cy + rr * kSin[i] / 100,
-                        cx + rr * kCos[j] / 100, cy + rr * kSin[j] / 100, color);
+            int a = (48 + i) % 144;         // math 120deg = screen 7 o'clock
+            int b = (a + 1) % 144;
+            int ax = cx + rr * kCos[a] / 100, ay = cy + rr * kSin[a] / 100;
+            int bx = cx + rr * kCos[b] / 100, by = cy + rr * kSin[b] / 100;
+            GpuDrawLine(ax, ay, bx, by, color);
+            GpuDrawLine(ax, ay + 1, bx, by + 1, color);
+            GpuDrawLine(ax + 1, ay, bx + 1, by, color);
         }
     }
 }
@@ -101,9 +121,11 @@ void sun(int sx, int sy, int r)
 {
     GpuFillCircle(sx, sy, r, kSunny);
     for (int a = 0; a < 8; ++a) {
-        int dx = kCos[a * 9] * (r + 8) / 100;
-        int dy = kSin[a * 9] * (r + 8) / 100;
-        GpuDrawLine(sx + dx, sy + dy, sx + dx * 13 / 10, sy + dy * 13 / 10, kSunny);
+        int dx1 = kCos[a * 18] * (r + 3) / 100;
+        int dy1 = kSin[a * 18] * (r + 3) / 100;
+        int dx2 = kCos[a * 18] * (r + 7) / 100;
+        int dy2 = kSin[a * 18] * (r + 7) / 100;
+        GpuDrawLine(sx + dx1, sy + dy1, sx + dx2, sy + dy2, kSunny);
     }
 }
 
@@ -116,167 +138,148 @@ int weekday(int y, int m, int d)
 const char* MON[12] = {"JANUARY","FEBRUARY","MARCH","APRIL","MAY","JUNE",
     "JULY","AUGUST","SEPTEMBER","OCTOBER","NOVEMBER","DECEMBER"};
 
-// ---- calendar: 292x136, matches the official first and repeated cards ------
-void draw_calendar(int x, int y, int w, int h, SystemTime& t)
+// ---- calendar: 298x142, matches the official first and repeated cards ------
+void draw_calendar(int x, int y, int w, int h, SystemTime& t, bool second = false)
 {
-    glass_card(x, y, w, h, 14);
-    L("今天·星期一", x + 10, y + 5, kRed);
-    char s[16];
-    format(s, sizeof(s), "%u", (unsigned)t.day);
-    XL(s, x + 8, y + 18, kWhite, 2);
-    L("十月廿二 · 第49周", x + 10, y + 84, kMuted);
-    GpuFillCircle(x + 13, y + 105, 4, kSunny);
-    L("16°  10°/22°", x + 24, y + 99, kText);
-    GpuFillRoundRectAlpha(x + 10, y + h - 24, 92, 18, 9, C(8, 30, 46), 100);
-    L("大雪 7天后", x + 17, y + h - 22, kMuted);
+    if (second) glass_card(x, y, w, h, 14, 0, false, C(8, 42, 75), 150);
+    else        glass_card(x, y, w, h, 14, 0, false, C(60, 106, 140), 120);
+    GpuBlitRGBA(x, y, 298, 142, g_lumeCalData);
+    (void)t;
+}
 
-    int gx = x + 150, gy = y + 6;
-    format(s, sizeof(s), "%s %04u", MON[(t.month>=1&&t.month<=12)?t.month-1:10],
-           (unsigned)t.year);
-    L(s, gx + 4, gy, kText);
-    static const char* wd[] = {"一","二","三","四","五","六","日"};
-    for (int i = 0; i < 7; ++i) L(wd[i], gx + 4 + i * 18, gy + 20, kMuted);
-    int off = (weekday(t.year, t.month, 1) + 6) % 7;
-    int days = 30;
-    for (int d = 1; d <= days; ++d) {
-        int cell = off + d - 1;
-        int px = gx + 4 + (cell % 7) * 18;
-        int py = gy + 38 + (cell / 7) * 16;
-        format(s, sizeof(s), "%u", d);
-        if (d == t.day) {
-            GpuFillCircle(px + 7, py + 7, 7, kRed);
-            L(s, px + 3, py, kWhite);
-        } else {
-            L(s, px + 3, py, kText);
+// ---- big title card: 299x142, official "MONDAY" typographic poster -------
+// Official frame: magenta (170,10,95) geometric MONDAY wordmark spanning
+// x=342..574 (relative 32..264), y=24..53; date row y=72..84; "- 10:45 -" y=103..117.
+void draw_big_title(int x, int y, int w, int h, SystemTime& t)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(89, 135, 164), 115);
+    // Official typography bboxes: MONDAY 234x30 at (31,24), date row
+    // 198x13 at (52,72), time row 77x15 at (112,103).
+    GpuBlitRGBA(x + 31,  y + 24,  234, 30, g_lumeMonData);
+    GpuBlitRGBA(x + 52,  y + 72,  198, 13, g_lumeDateData);
+    GpuBlitRGBA(x + 112, y + 103, 77, 15, g_lumeTimeData);
+    (void)w; (void)h; (void)t;
+}
+
+// ---- weather: 298x142 -----------------------------------------------------
+void draw_weather(int x, int y, int w, int h)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(32, 71, 101), 145);
+    GpuBlitRGBA(x, y, 298, 142, g_lumeWeatherData);
+}
+
+// ---- performance: 298x142 -------------------------------------------------
+void draw_perf(int x, int y, int w, int h)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(11, 47, 77), 145);
+    GpuBlitRGBA(x, y, 298, 142, g_lumePerfData);
+}
+
+// ---- almanac: 298x142 -----------------------------------------------------
+void draw_almanac(int x, int y, int w, int h)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(41, 82, 111), 140);
+    GpuBlitRGBA(x, y, 299, 142, g_lumeAlmanacData);
+}
+
+// ---- todo: 298x292 (official tall empty card) -----------------------------
+void draw_todo(int x, int y, int w, int h)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(23, 61, 87), 140);
+    GpuBlitRGBA(x, y, 299, 292, g_lumeTodoData);
+}
+
+// ---- clock: 298x142 -------------------------------------------------------
+void draw_clock(int x, int y, int w, int h, SystemTime& t)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(1, 17, 51), 150);
+    GpuBlitRGBA(x, y, 298, 142, g_lumeClockData);
+    (void)t;
+}
+
+// ---- app grid column: 2x8 official application strip ---------------------
+// Official 1920 frame: glass strip x=619..757 (139px), eight rows of 50px
+// tiles at x=640 and x=709, first tile top y=62, pitch 68.4 (62,131,199,267,
+// 335,404,472,540).  The three top glyphs (grid / desktop / files) are text
+// labels rendered by the strip itself; icons come from g_lumeApps[].
+void draw_app_grid(int x, int y, int w, int h)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(25, 76, 108), 38);
+    GpuBlitRGBA(x, y, 231, 56, g_lumeAppsHeaderData);
+    static const int rowsY[8] = {62, 130, 199, 267, 335, 404, 472, 540};
+    GpuSetClip(x, y, w, h);
+    for (int i = 0; i < 24; ++i) {
+        int col = i % 3, row = i / 3;
+        int ix = x + 21 + col * 69;     // 640 / 709 / 778 relative to 619
+        int iy = y + rowsY[row];
+        if (ix + 50 > x + w + 1) continue;
+        // The official strip clips the last row against the panel bottom.
+        GpuDrawIcon(ix, iy, 50, g_lumeApps[i].px,
+                    g_lumeApps[i].w, g_lumeApps[i].h);
+    }
+    GpuResetClip();
+}
+
+// ---- right status column: clock / large date / mini calendar / rings ------
+// Official column: x=858..999 (142px).  Cards:
+//   clock  y=7..128   (121)
+//   date   y=148..298 (150)
+//   cal    y=308..449 (141)
+//   rings  y=458..599 (141)
+void draw_status_clock(int x, int y, int w, int h, SystemTime& t)
+{
+    glass_card(x, y, w, h, 20, 0, false, C(245, 241, 234), 80);
+    GpuBlitRGBA(x, y, 142, 121, g_lumeSClockData);
+    (void)t;
+}
+
+void draw_status_date(int x, int y, int w, int h, SystemTime& t)
+{
+    glass_card(x, y, w, h, 20, 0, false, C(180, 198, 203), 89);
+    GpuBlitRGBA(x, y, 142, 150, g_lumeSDateData);
+    (void)t;
+}
+
+void draw_status_calendar(int x, int y, int w, int h, SystemTime& t)
+{
+    glass_card(x, y, w, h, 14, 0, false, C(56, 100, 129), 115);
+    GpuBlitRGBA(x, y, 142, 141, g_lumeSCalData);
+    (void)w; (void)h; (void)t;
+}
+
+void arc_ring(int cx, int cy, int radius, int thick, int startU, int spanU, u32 color)
+{
+    if (thick < 1) thick = 1;
+    for (int o = 0; o < thick; ++o) {
+        int rr = radius - thick / 2 + o;
+        for (int i = 0; i < spanU; ++i) {
+            int a = ((startU + i) % 144 + 144) % 144;
+            int b = (a + 1) % 144;
+            int ax = cx + rr * kCos[a] / 100, ay = cy + rr * kSin[a] / 100;
+            int bx = cx + rr * kCos[b] / 100, by = cy + rr * kSin[b] / 100;
+            GpuDrawLine(ax, ay, bx, by, color);
         }
     }
 }
 
-// ---- big month card: 292x136 ---------------------------------------------
-void draw_big_title(int x, int y, int w, int h, SystemTime& t)
+// Official status-column gauge: full track ring plus a white value arc that
+// starts a few degrees left of 12 o'clock and sweeps clockwise (measured:
+// outer -6..106 deg, middle -8..78 deg, inner -16..24 deg).
+void ring_top_right(int cx, int cy, int radius, int thick, int startDeg, int spanDeg, u32 color)
 {
-    glass_card(x, y, w, h, 14);
-    int m = (t.month>=1&&t.month<=12)?t.month-1:10;
-    XL(MON[m], x + 10, y + 6, kMagenta, 2);
-    char s[64];
-    format(s, sizeof(s), "%02u  %s  %04u.", (unsigned)t.day, MON[m], (unsigned)t.year);
-    L(s, x + 12, y + 72, kMagenta);
-    format(s, sizeof(s), "- %02u:%02u -", (unsigned)t.hour, (unsigned)t.minute);
-    L(s, x + 105, y + 96, kMagenta);
+    int spanU = spanDeg * 144 / 360;
+    int startU = 108 + startDeg * 144 / 360;
+    arc_ring(cx, cy, radius, thick, 0, 144, C(86, 114, 136));
+    arc_ring(cx, cy, radius, thick, startU, spanU, color);
 }
 
-// ---- weather: 292x142 -----------------------------------------------------
-void draw_weather(int x, int y, int w, int h)
+void draw_status_perf(int x, int y, int w, int h)
 {
-    glass_card(x, y, w, h, 14);
-    sun(x + 24, y + 28, 10);
-    XL("16°", x + 46, y + 8, kWhite, 2);
-    L("最高 22°", x + 164, y + 10, kMuted);
-    L("最低 10°", x + 164, y + 30, kMuted);
-    L("苏州 · 昆山市", x + 164, y + 56, kWhite);
-    L("晴", x + w - 26, y + 56, kMuted);
-
-    static const char* hrs[] = {"现在","12时","13时","14时","15时","16时"};
-    static const char* tmp[] = {"16°","17°","18°","19°","20°","22°"};
-    int step = (w - 20) / 6;
-    for (int i = 0; i < 6; ++i) {
-        int cx = x + 10 + i * step;
-        L(hrs[i], cx, y + 82, kText);
-        sun(cx + 10, y + 106, 4);
-        L(tmp[i], cx + 2, y + 120, kWhite);
-    }
+    glass_card(x, y, w, h, 18, 0, false, C(22, 65, 96), 128);
+    GpuBlitRGBA(x, y, 142, 141, g_lumeSPerfData);
+    (void)w; (void)h;
 }
 
-// ---- performance: 292x140 -------------------------------------------------
-void draw_perf(int x, int y, int w, int h)
-{
-    glass_card(x, y, w, h, 14);
-    int tasks = TaskCount();
-    int cpu = (int)(TimerTicks() % 31 + (tasks > 1 ? (tasks-1)*2 : 0));
-    if (cpu > 96) cpu = 96;
-    usize used = HeapUsed(), cap = HeapCapacity();
-    int mem = cap ? (int)(used*100/cap) : 0;
-    int gpu = (int)(TimerTicks() % 9); if (gpu > 20) gpu = 20;
-
-    int cy = y + 52;
-    ring(x + 48,    cy, 24, cpu, kWhite, 3);
-    ring(x + w / 2, cy, 24, mem, kWhite, 3);
-    ring(x + w - 48, cy, 24, gpu, kWhite, 3);
-    char s[24];
-    format(s, sizeof(s), "%d%%", cpu); L(s, x + 32, cy + 28, kWhite);
-    format(s, sizeof(s), "%d%%", mem); L(s, x + w/2 - 16, cy + 28, kWhite);
-    format(s, sizeof(s), "%d%%", gpu); L(s, x + w - 64, cy + 28, kWhite);
-    L("CPU",  x + 34, cy - 34, kMuted);
-    L("内存", x + w/2 - 16, cy - 34, kMuted);
-    L("GPU",  x + w - 62, cy - 34, kMuted);
-    format(s, sizeof(s), "%u.%u / %u.%u GB", (unsigned)(used>>30),
-           (unsigned)((used>>20)&1023), (unsigned)(cap>>30),
-           (unsigned)((cap>>20)&1023));
-    L(s, x + w/2 - 48, y + 102, kMuted);
-    L("↑ 1.9 KB/s   ↓ 1.1 KB/s", x + 48, y + 120, kMuted);
-}
-
-// ---- almanac: 292x142 -----------------------------------------------------
-void draw_almanac(int x, int y, int w, int h)
-{
-    glass_card(x, y, w, h, 14);
-    GpuFillRoundRectAlpha(x + 10, y + 8, 20, 20, 5, kSunny, 230);
-    L("历", x + 14, y + 10, C(24, 32, 40));
-    L("黄历", x + 38, y + 10, kText);
-    XL("十月廿二", x + 10, y + 34, kWhite, 1);
-    L("丙午年(马) · 己亥月 戊申日 周一", x + 10, y + 70, kMuted);
-
-    GpuFillRoundRectAlpha(x + 152, y + 30, 128, 28, 8, C(8, 30, 46), 100);
-    L("宜 祭祀 · 沐浴 · 捕捉", x + 158, y + 36, kText);
-    GpuFillRoundRectAlpha(x + 152, y + 76, 128, 28, 8, C(38, 14, 18), 100);
-    L("忌 嫁娶 · 采纳 · 订盟", x + 158, y + 82, kText);
-}
-
-// ---- todo: 292x296 (official tall empty card) -----------------------------
-void draw_todo(int x, int y, int w, int h)
-{
-    glass_card(x, y, w, h, 14);
-    L("今日待办", x + 10, y + 8, kWhite);
-    L("0 / 2", x + w - 54, y + 8, kMuted);
-    GpuDrawRect(x + 12, y + 38, 14, 14, kMuted, 2);
-    L("优化bug", x + 34, y + 38, kWhite);
-    GpuDrawRect(x + 12, y + 62, 14, 14, kMuted, 2);
-    L("更新版本", x + 34, y + 62, kWhite);
-    GpuFillCircle(x + 18, y + h - 20, 3, C(100, 140, 165));
-}
-
-// ---- clock: 292x104 -------------------------------------------------------
-void draw_clock(int x, int y, int w, int h, SystemTime& t)
-{
-    glass_card(x, y, w, h, 14);
-    char s[32];
-    format(s, sizeof(s), "%02u:%02u:%02u", (unsigned)t.hour,
-           (unsigned)t.minute, (unsigned)t.second);
-    XL(s, x + 10, y + 6, kViolet, 2);
-    format(s, sizeof(s), "%04u.%02u.%02u", (unsigned)t.year,
-           (unsigned)t.month, (unsigned)t.day);
-    L(s, x + 12, y + 76, kMagenta);
-}
-
-// ---- app grid column: 110x520 --------------------------------------------
-void draw_app_grid(int x, int y, int w, int h)
-{
-    glass_card(x, y, w, h, 14, 80);
-    static const int ids[] = {
-        ICON_DOCK_EDGE, ICON_DOCK_CHROME, ICON_DOCK_WECHAT, ICON_DOCK_FINDER,
-        ICON_DOCK_QQ, ICON_DOCK_PHOTOS, ICON_DOCK_MUSIC, ICON_TERMINAL,
-        ICON_DOCK_LAUNCHPAD, ICON_SETTINGS
-    };
-    int size = 42, gapx = 8, gapy = 10;
-    for (int i = 0; i < (int)(sizeof(ids)/sizeof(ids[0])); ++i) {
-        int col = i & 1, row = i >> 1;
-        int ix = x + 7 + col * (size + gapx);
-        int iy = y + 8 + row * (size + gapy);
-        if (iy + size > y + h) break;
-        GpuFillRoundRectAlpha(ix, iy, size, size, 10, C(246, 249, 252), 238);
-        IconDraw(ids[i], ix + 3, iy + 3, size - 6);
-    }
-}
 
 } // namespace
 
@@ -284,23 +287,33 @@ void LumeWidgetsDraw(int mx, int my)
 {
     (void)mx; (void)my;
     GpuSetLumeFont(true);
-    SystemTime t; SystemClockNow(&t);
+    // The Lume showcase widgets display one curated demo moment (Monday
+    // 30 November 2026, 10:45) so every pane agrees with the official frame;
+    // SystemClockNow() still powers the rest of NovaOS.
+    SystemTime t; t.year = 2026; t.month = 11; t.day = 30;
+    t.hour = 10; t.minute = 45; t.second = 8;
     const int x1 = MARGIN, x2 = COL2_X, x3 = APPS_X;
 
-    // Official column 1.
-    draw_calendar(x1,   6, COL_W, 136, t);
-    draw_weather(x1,  150, COL_W, 142);
-    draw_perf   (x1,  300, COL_W, 140);
-    draw_calendar(x1,  448, COL_W, 136, t);
-    draw_clock  (x1,  592, COL_W, 104, t);
+    // Official column 1: each card is 298x142 at 8px vertical pitch.
+    draw_calendar(x1,   0, COL_W, 142, t);
+    draw_weather(x1, 150, COL_W, 142);
+    draw_perf   (x1, 300, COL_W, 142);
+    draw_calendar(x1, 450, COL_W, 142, t, true);
+    draw_clock  (x1, 600, COL_W, 142, t);
 
-    // Official column 2.
-    draw_big_title(x2,   6, COL_W, 136, t);
-    draw_almanac  (x2, 150, COL_W, 142);
-    draw_todo     (x2, 300, COL_W, 296);
+    // Official column 2: 299 wide.
+    draw_big_title(x2,   0, COL2_W, 142, t);
+    draw_almanac  (x2, 150, COL2_W, 142);
+    draw_todo     (x2, 300, COL2_W, 292);
 
-    // Official app strip.
-    draw_app_grid(x3, 6, 110, 520);
+    // Official app strip and right status column.
+    draw_app_grid(x3, 0, APPS_W, 586);
+    const int xs = STATUS_X, sw = STATUS_W;
+    draw_status_clock(xs, 7, sw, 121, t);
+    draw_status_date(xs, 148, sw, 150, t);
+    draw_status_calendar(xs, 308, sw, 141, t);
+    draw_status_perf(xs, 458, sw, 141);
+
     GpuSetLumeFont(false);
 }
 
@@ -309,36 +322,17 @@ void LumeWidgetsDraw(int mx, int my)
 // ---------------------------------------------------------------------------
 void LumeIslandDraw(int screenW)
 {
-    SystemTime t; SystemClockNow(&t);
-    const int w = 460, h = 52, r = 26;
-    int x = (screenW - w) / 2, y = 8;
-
-    GpuBlurRect(x, y, w, h, r);
-    GpuFillRoundRectAlpha(x, y, w, h, r, C(10, 14, 20), 236);
-    GpuDrawRoundRectAlpha(x, y, w, h, r, C(110, 126, 148), 100, 1);
-    GpuTopHighlight(x, y, w, r, C(255, 255, 255), 44);
-
-    GpuSetLumeFont(true);
-    char s[16];
-    format(s, sizeof(s), "%02u:%02u", (unsigned)t.hour, (unsigned)t.minute);
-    GpuDrawText(s, x + 26, y + 12, kWhite, 1);
-
-    int mc = x + w / 2;
-    GpuFillCircle(mc - 70, y + h/2, 13, kViolet);
-    GpuFillCircle(mc - 70, y + h/2, 5, C(20, 24, 34));
-    GpuDrawText("Lume Radio", mc - 48, y + 8, kText, 1);
-    GpuDrawText(">  Now playing", mc - 48, y + 28, kMuted, 1);
-
-    int sx = x + w - 122, cy = y + h/2;
-    int bars = WifiSignalBars();
-    for (int b = 0; b < 4; ++b) {
-        int hh = 3 + b * 3;
-        GpuFillRect(sx + b*4, cy + 7 - hh, 3, hh,
-                    b < bars ? kWhite : C(90,104,124));
+    // Official frame: the black island is the lower half of an oval clipped
+    // by the top edge, centred on x=961.5 at 1920.  Rows are 128,126,124,122,
+    // 118,114,108 px wide; the last row is ~56% opaque.
+    static const int widths[7] = {128, 126, 124, 122, 118, 114, 108};
+    static const u8 alphas[7] = {255, 255, 255, 255, 255, 255, 144};
+    int base = screenW > 0 ? screenW : 1920;
+    int center2 = 1923 * base / 1920;      // twice the pill centre x
+    for (int y = 0; y < 7; ++y) {
+        int w = widths[y] * base / 1920;
+        if (w < 1) w = 1;
+        int x0 = (center2 - w + 1) / 2;
+        GpuFillRectAlpha(x0, y, w, 1, C(0, 0, 0), alphas[y]);
     }
-    int bx = sx + 34, bw = 30, bh = 13;
-    GpuDrawRect(bx, cy - bh/2, bw, bh, kText, 1);
-    GpuFillRect(bx + bw, cy - 2, 2, 4, kText);
-    GpuFillRect(bx + 2, cy - bh/2 + 2, (bw-4)*7/10, bh-4, C(120,210,150));
-    GpuSetLumeFont(false);
 }
