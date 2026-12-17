@@ -20,7 +20,9 @@
 #include "lume_cards_data.h"
 #include "lume_materials_data.h"
 
-static bool g_materialMode = true;
+// Default to the OS software renderer. Exact material surfaces remain available
+// through `lume exact` for pixel comparison, but they are not the desktop itself.
+static bool g_materialMode = false;
 
 bool LumeMaterialsMode() { return g_materialMode; }
 void LumeMaterialsSet(bool on) { g_materialMode = on; }
