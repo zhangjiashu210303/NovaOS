@@ -177,8 +177,9 @@ static void cmd_help()
          "  start         toggle the Start menu\n"
          "  launchpad     open the Launchpad app grid\n"
          "  desktop       show the desktop (minimise all)\n"
-         "  lume live     real-time software renderer (default)\n"
-         "  lume px       show official reference image (NOT a render)\n"
+         "  lume exact    official UI material surfaces on live desktop (default)\n"
+         "  lume live     real-time Snell liquid-glass software renderer\n"
+         "  lume px       full official reference image (comparison only, NOT a render)\n"
          "  virtio        list detected VirtIO devices\n"
          "  office        open Notepad Office (word processor)\n"
          "  paint         open Paint Studio (image editor)\n"
@@ -576,16 +577,26 @@ static void run_command(const char* line)
             strcmp(arg, "reference") == 0) {
             LumePixelSet(true);
             g_lumeModeDirty = true;
-            emit("Lume desktop: reference image overlay (NOT a render)\n");
+            emit("Lume desktop: full reference image overlay (NOT a render)\n");
         } else if (strcmp(arg, "live") == 0 || strcmp(arg, "api") == 0 ||
                    strcmp(arg, "vector") == 0 || strcmp(arg, "vec") == 0) {
             LumePixelSet(false);
+            LumeMaterialsSet(false);
             g_lumeModeDirty = true;
-            emit("Lume desktop: real-time software renderer\n");
+            emit("Lume desktop: real-time Snell liquid-glass software renderer\n");
+        } else if (strcmp(arg, "exact") == 0 || strcmp(arg, "material") == 0 ||
+                   strcmp(arg, "materials") == 0) {
+            LumePixelSet(false);
+            LumeMaterialsSet(true);
+            g_lumeModeDirty = true;
+            emit("Lume desktop: official UI material surfaces (not full-screen reference)\n");
         } else {
-            emit(LumePixelMode()
-                 ? "Lume desktop: reference image overlay (NOT a render; use 'lume live')\n"
-                 : "Lume desktop: real-time software renderer\n");
+            if (LumePixelMode())
+                emit("Lume desktop: full reference image overlay (NOT a render; use 'lume exact')\n");
+            else if (LumeMaterialsMode())
+                emit("Lume desktop: official UI material surfaces (use 'lume live' for renderer)\n");
+            else
+                emit("Lume desktop: real-time Snell liquid-glass software renderer\n");
         }
     }
     else if (strcmp(cmd, "crash") == 0) {
@@ -1569,16 +1580,20 @@ static void draw_desktop()
             WmDrawWallpaper(g_lw, g_lh);
     }
 
-    // In pixel-exact mode the official screenshot already contains the widgets,
-    // dock and Dynamic Island; drawing the live layer again would double them.
-    if (!LumePixelMode()) {
+    // In pixel-exact material mode the official UI resources already contain
+    // the widgets, dock and Dynamic Island; drawing the live layer again would
+    // double them.  This is still a live desktop: only measured UI surfaces are
+    // resources, while the wallpaper, windows and overlays remain OS-owned.
+    const bool useMaterials = !LumePixelMode() && LumeMaterialsMode() &&
+                              g_lw == 1920 && g_lh == 1080;
+    if (useMaterials) {
+        LumeMaterialsDraw();
+    } else if (!LumePixelMode()) {
         // Lume widget column sits on the desktop, under windows and the dock.
         LumeWidgetsDraw(g_mx, g_my);
         draw_taskbar(g_mx, g_my);
     } else {
-        // 1:1 calibration surface: real live glass is drawn first, then only
-        // the reference pixels marked as UI are overlaid on top.  The clear
-        // glass behind the panel stays a live NovaOS render.
+        // Calibration overlay only; never used as the default desktop.
         LumeWidgetsDraw(g_mx, g_my);
         draw_taskbar(g_mx, g_my);
         LumePixelOverlay(g_lw, g_lh, 0, 0);
@@ -1591,14 +1606,14 @@ static void draw_desktop()
     // Launchpad is the topmost overlay (full-screen app grid).
     LaunchpadDraw(g_mx, g_my, g_lw, g_lh);
     // Dynamic Island stays above every overlay, like the real hardware notch.
-    if (!LumePixelMode())
+    if (!LumePixelMode() && !useMaterials)
         LumeIslandDraw(g_lw);
 
     GpuResetClip();
     cursor_save(g_mx, g_my);
-    // Pixel-exact mode is a showcase surface: the official reference has no
-    // pointer, so keep the framebuffer byte-identical apart from live windows.
-    if (!LumePixelMode() && g_cursorShown)
+    // Pixel-exact surfaces are showcase modes: keep the framebuffer
+    // byte-identical apart from live windows.
+    if (!LumePixelMode() && !useMaterials && g_cursorShown)
         draw_cursor(g_mx, g_my);
 }
 
@@ -1816,7 +1831,7 @@ void ShellRun()
             }
             g_lastDraw = now;
         } else if (moved) {
-            if (!LumePixelMode() && g_cursorShown) {
+            if (!LumePixelMode() && !LumeMaterialsMode() && g_cursorShown) {
                 int oldX = g_cursorSavedX, oldY = g_cursorSavedY;
                 cursor_restore();
                 cursor_save(g_mx, g_my);

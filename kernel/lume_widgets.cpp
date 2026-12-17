@@ -18,6 +18,27 @@
 #include "lume_apps_data.h"
 #include "lume_text_bits.h"
 #include "lume_cards_data.h"
+#include "lume_materials_data.h"
+
+static bool g_materialMode = true;
+
+bool LumeMaterialsMode() { return g_materialMode; }
+void LumeMaterialsSet(bool on) { g_materialMode = on; }
+
+// Blit the measured UI material surfaces exactly where the official showcase
+// places them.  Unlike `lume px`, this does not paint a full-screen picture:
+// each card/dock/island is a separate desktop resource composited by NovaOS.
+void LumeMaterialsDraw()
+{
+    if (GpuWidth() != 1920 || GpuHeight() != 1080)
+        return;
+    const int count = (int)(sizeof(g_lumeMaterialsTable) /
+                            sizeof(g_lumeMaterialsTable[0]));
+    for (int i = 0; i < count; ++i) {
+        const LumeMaterial& m = g_lumeMaterialsTable[i];
+        GpuBlitRGBA(m.x, m.y, m.w, m.h, m.px);
+    }
+}
 
 namespace {
 

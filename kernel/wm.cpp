@@ -16,6 +16,7 @@
 
 extern "C" {
     extern const u16 g_wallpaper[];         // kernel/wallpaper.asm
+    extern const u32 g_wallpaper888[];      // kernel/wallpaper888.asm
 }
 
 static WmWindow g_windows[WM_MAX_WINDOWS];
@@ -633,6 +634,31 @@ void WmDrawAll(int mx, int my, WmPaintFn paint)
 
 void WmDrawWallpaper(int w, int h)
 {
+    // Native 1920x1080 uses the lossless RGBA8888 wallpaper.  The old RGB565
+    // source left a 3.8 mean error even outside the UI; this copy is exact.
+    if (w == WP_W && h == WP_H && (int)GpuWidth() == WP_W && GpuInfo().back) {
+        u32* dst = GpuInfo().back;
+        if (GpuInfo().bgr) {
+            // Generator stores GpuColor()-encoded words (0xAARRGGBB in a BGR
+            // framebuffer), so the backbuffer can be copied verbatim.
+            for (int y = 0; y < WP_H; ++y)
+                memcpy(dst + (usize)y * (usize)WP_W,
+                       g_wallpaper888 + (usize)y * (usize)WP_W,
+                       (usize)WP_W * 4);
+            return;
+        }
+        for (int y = 0; y < WP_H; ++y) {
+            for (int x = 0; x < WP_W; ++x) {
+                u32 v = g_wallpaper888[(usize)y * WP_W + x];
+                // 0xAARRGGBB -> RGB framebuffer word 0xAABBGGRR.
+                dst[(usize)y * WP_W + x] =
+                    (v & 0xFF000000u) | ((v & 0xFFu) << 16) |
+                    (v & 0xFF00u) | ((v >> 16) & 0xFFu);
+            }
+        }
+        return;
+    }
+
     for (int y = 0; y < h; ++y) {
         int sy = (int)((u64)y * WP_H / (u64)(h > 0 ? h : 1));
         if (sy >= WP_H) sy = WP_H - 1;

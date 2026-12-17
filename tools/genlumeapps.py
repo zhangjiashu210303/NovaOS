@@ -14,14 +14,14 @@ OUT = os.path.join(ROOT, "kernel", "lume_apps_data.h")
 SIZE = 50
 COLS = [640, 709, 778]
 ROWS = 8
-Y0, YSTEP = 62, 68.286
+ROWS_Y = [62, 130, 199, 267, 335, 404, 472, 540]
 
 
 def main():
     im = Image.open(SRC).convert("RGBA")
     tiles = []
     for r in range(ROWS):
-        y = int(round(Y0 + r * YSTEP))
+        y = ROWS_Y[r]
         for c in range(3):
             x = COLS[c]
             tiles.append(im.crop((x, y, x + SIZE, y + SIZE)))
