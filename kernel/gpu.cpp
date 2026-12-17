@@ -695,13 +695,11 @@ void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
             if (cov < 0.0f) continue;
             float edge = -sd;
             if (edge < 0.0f) edge = 0.0f;
-            // Real lens optics (ported from gentpan/liquidglass): a squircle
-            // surface h(s)=(1-(1-s)^k)^(1/k) bends a vertical ray by
-            // tan(theta-asin(sin(theta)/ior)).  The profile is precomputed in
-            // lume_refraction_table.h (no libm in the freestanding kernel).
-            // It is 1 at the bezel and 0 in the clear centre.
-            float bezel = 0.30f * (float)(w < h ? w : h);
-            if (bezel < 4.0f) bezel = 4.0f;
+            // Snell refraction profile compressed into a 16px optical band.
+            // The original 0.30*min(w,h) bezel spread the bend too far inward
+            // on 142px cards; 16px keeps the refracted wallpaper band local
+            // to the rim while retaining the real convex-lens falloff.
+            float bezel = 16.0f;
             float sf = edge / bezel;
             float k = 0.0f;
             if (sf < 1.0f) {
@@ -731,12 +729,12 @@ void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
 
             // Snell displacement with a 12% channel spread: blue bends most,
             // giving the chromatic fringe of a real convex liquid lens.
-            int ox = (int)(nx * 11.0f * k);
-            int oy = (int)(ny * 11.0f * k);
-            int oxg = (int)(nx * 11.66f * k);
-            int oyg = (int)(ny * 11.66f * k);
-            int oxb = (int)(nx * 12.32f * k);
-            int oyb = (int)(ny * 12.32f * k);
+            int ox = (int)(nx * 9.0f * k);
+            int oy = (int)(ny * 9.0f * k);
+            int oxg = (int)(nx * 9.55f * k);
+            int oyg = (int)(ny * 9.55f * k);
+            int oxb = (int)(nx * 10.1f * k);
+            int oyb = (int)(ny * 10.1f * k);
             u32 cr = sample(px - x1 + ox,  py - y1 + oy);
             u32 cg = sample(px - x1 + oxg, py - y1 + oyg);
             u32 cb = sample(px - x1 + oxb, py - y1 + oyb);
@@ -752,12 +750,10 @@ void GpuLiquidGlassRect(int x, int y, int w, int h, int radius,
             g = g > (u32)shadeK ? g - shadeK : 0;
             b = b > (u32)shadeK ? b - shadeK : 0;
 
-            // Optical rim: the pane catches near-white light on its top edge
-            // and only faintly on the sides / bottom (measured from the
-            // official frame: top row ~236, sides +25, bottom +60).
+            // Optical rim: crisp 2px line plus a soft 10px glow, lit from the
+            // upper-left.  This is the only rim model that avoids the hard
+            // second outline in real QEMU frames.
             {
-                // Specular rim: a crisp 2px line plus a soft 10px inner glow,
-                // lit from the upper-left (lightAngle -120 in the web engine).
                 float crisp = 1.0f - edge / 2.0f;
                 if (crisp < 0.0f) crisp = 0.0f;
                 float glow = 1.0f - edge / 10.0f;
